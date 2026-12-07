@@ -24,7 +24,7 @@ The model follows three papers:
 |---|---|
 | `app.py` | The Streamlit dashboard |
 | `toll_model.py` | The model, with manuscript equation numbers and source equations in the comments |
-| `verify_model.py` | Checks: calibration, equilibrium conditions, reduction to Guo et al. (2018), value matching and smooth pasting, simulated demand |
+| `verify_model.py` | Checks: calibration, equilibrium, Scenario 3 result, reduction to Guo et al. (2018), value matching and smooth pasting, simulated demand, finite horizon |
 | `data/market_hourly.csv` | Hourly west–east market demand on each bridge (sample; see `data/README.md`) |
 | `requirements.txt` | Python packages |
 | `.streamlit/config.toml` | Black background, white text theme |
@@ -41,10 +41,11 @@ All free and in Python, through SciPy:
 
 | Step | Solver |
 |---|---|
-| Hourly equilibrium (Eqs. 1–4) | exact solution with the Lambert W function, `scipy.special.lambertw` |
-| Toll level (Eq. 10) | coarse grid, then `scipy.optimize.minimize_scalar` (bounded) |
+| Hourly equilibrium | exact solution with the Lambert W function, `scipy.special.lambertw` |
+| Toll level | coarse grid, then `scipy.optimize.minimize_scalar` (bounded) |
 | Roots b₁, b₂, naïve trigger, myopic trigger | Brent's method, `scipy.optimize.brentq` |
-| Benefit fit (Eq. 13) | least squares, `numpy.linalg.lstsq` |
+| Benefit curve fit | least squares, `numpy.linalg.lstsq` |
+| Finite horizon | backward induction on a demand lattice (NumPy, `scipy.stats`) |
 
 The model runs on the Streamlit server; visitors see a progress box and then the results. Results are cached,
 so repeating an input set is instant.
@@ -65,27 +66,28 @@ The dashboard opens at http://localhost:8501.
 
 ## What the dashboard shows
 
-1. **When to toll**: the annual benefit of tolling B(N) at each demand level, with the triggers of the
-   time-consistent, naïve and sophisticated authorities, and the share of simulated demand paths in which
-   tolling has started by each year. The table lists each rule's trigger, median start year, value and cost of
-   present bias, with the myopic rule of Li and Guo (2017) and a deterministic benchmark.
-2. **Within-year market**: for one demand level, the objective against the toll and the hourly equilibrium.
-3. **Data**: the INRIX market demand, sample counts, route attributes, expansion factors, known limitations and sources.
-4. **Model**: the equations, each with its manuscript number and source.
+1. **Toll over time**: one chart per scenario (FTE profit, social welfare, total cost for the Mayor) with the median
+   toll each year for the time-consistent, naïve and sophisticated authority.
+2. **When to toll**: for one scenario, the annual benefit of tolling, the start thresholds, the share of simulated
+   demand paths tolled by each year, and a results table with values and the cost of present bias.
+3. **Within-year market**: for one demand level, each scenario's objective against the toll and the hourly traffic.
+4. **Data**: the INRIX demand, sample counts, route attributes, expansion factors, known limitations and sources.
+5. **Model**: each equation explained in words, with its references.
+
+Inputs include the planning horizon (infinite, or finite with a slider or typed number of years), the interest rate
+(2%–11%), the administration term, present bias, value of time (entered, or 48% of an hourly wage following
+Nakamura and Kockelman 2002), and the toll system costs Cₚ (capital, once), Cₘ (maintenance, yearly), Cₐ
+(administration, yearly) and the cost per transaction.
 
 ## How it computes
 
-1. For each demand level N, every hour of an average weekday and weekend day is solved as an elastic-demand
-   equilibrium (Eqs. 1–4). Potential demand is recovered from the observed flows by inverting Eq. 3.
-2. The toll is chosen to maximize annual welfare (or net toll revenue) by a grid search followed by a
-   golden-section search (Eq. 10). The gain over no toll is B(N) (Eq. 11).
-3. B(N) is fitted by Eq. 13, with the constant fixed at minus the annual fixed toll cost.
-4. The expected payoff F(N) and the triggers follow Eqs. 18–32. Start times come from simulated paths of the
-   jump-diffusion (Eq. 15).
-
-Simplifications: the market is one west–east origin–destination pair; observed Garcon Point trips are held
-fixed, and diversion to Garcon Point happens only when the bridge's cost reaches the Garcon route cost; one toll
-applies to all hours.
+1. For each demand level, every hour of an average weekday and weekend day is solved as an equilibrium with
+   elastic demand (Scenarios 1–2) or fixed demand (Scenario 3).
+2. Each scenario picks its own best toll for the year; the gain over no toll is the annual benefit B(N).
+3. Infinite horizon: B(N) is fitted by β₀ + β₁√N + β₂N and the start thresholds follow Guo et al. (2018, 2023).
+   Finite horizon: decisions once a year up to the horizon, solved by backward induction on a demand lattice,
+   with administrations of fixed length.
+4. Simulated demand paths give the start year and the toll each year (reset annually to the best toll).
 
 ## Put it online
 
