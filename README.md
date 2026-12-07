@@ -1,84 +1,93 @@
-# Bridge Toll Optimization: Streamlit dashboard (simplified model)
+# Bridge Toll Timing: Streamlit dashboard
 
-![Results tab](docs/screenshot_results.png)
+![When to toll](docs/screenshot_results.png)
 
-A web dashboard for the simplified bridge-toll model (`Bridge_Toll_Simplified_Model.docx`).
-You enter the parameters in the sidebar; Python solves the traffic equilibrium and the yearly
-economics, and an optimization solver picks the toll for each administration term in the background.
+![Within-year market](docs/screenshot_detail.png)
+
+A web dashboard for the bridge toll timing model in the manuscript *When to toll a bridge: optimal timing of
+tolling under demand uncertainty and time-inconsistent authority preferences* (Shuvro, Guo and Ozguven,
+IBT/ABC-UTC project). It asks when a toll should start on the Pensacola Bay Bridge (US 98), and at what level,
+when the Garcon Point Bridge (SR 281) is already tolled, demand grows with random shocks, and the authority may
+be present-biased.
+
+The model follows three papers:
+
+* Li and Guo (2017), *Papers in Regional Science* 96(1): elastic demand, toll revenue, toll collection cost, social welfare, introduction time
+* Guo et al. (2018), *Transportation Research Part B* 118: time-consistent, naïve and sophisticated authorities
+* Guo et al. (2023), *Transportation Research Part B* 175: jump-diffusion demand and the closed-form investment threshold
+
+**All parameters except the data are illustrative and not calibrated.** No result in the dashboard is a project finding.
 
 ## Files
 
 | File | What it is |
 |---|---|
-| `app.py` | The Streamlit dashboard (inputs, charts, CSV downloads) |
-| `toll_model.py` | The model: two-route equilibrium, yearly economics, three scenarios, present bias, and the toll MIP for Gurobi / Pyomo + HiGHS / CPLEX (plus enumeration as a check) |
-| `verify_worked_example.py` | Checks every installed solver against the worked example in Section 9 of the model document |
+| `app.py` | The Streamlit dashboard |
+| `toll_model.py` | The model, with manuscript equation numbers and source equations in the comments |
+| `verify_model.py` | Checks: calibration, equilibrium conditions, reduction to Guo et al. (2018), value matching and smooth pasting, simulated demand |
+| `data/market_hourly.csv` | Hourly west–east market demand on each bridge (sample; see `data/README.md`) |
 | `requirements.txt` | Python packages |
 | `.streamlit/config.toml` | Black background, white text theme |
 
-## Run it (Windows, macOS or Linux)
+## Data
+
+`data/market_hourly.csv` holds a sample of hourly west–east demand on each bridge, aggregated from INRIX trip
+records and expanded with the project's factors (format and source in `data/README.md`). Trip-level records are
+not in the repository.
+
+## Solvers
+
+All free and in Python, through SciPy:
+
+| Step | Solver |
+|---|---|
+| Hourly equilibrium (Eqs. 1–4) | exact solution with the Lambert W function, `scipy.special.lambertw` |
+| Toll level (Eq. 10) | coarse grid, then `scipy.optimize.minimize_scalar` (bounded) |
+| Roots b₁, b₂, naïve trigger, myopic trigger | Brent's method, `scipy.optimize.brentq` |
+| Benefit fit (Eq. 13) | least squares, `numpy.linalg.lstsq` |
+
+The model runs on the Streamlit server; visitors see a progress box and then the results. Results are cached,
+so repeating an input set is instant.
+
+## Run it
 
 Needs Python 3.10 or newer.
 
 ```bash
-cd streamlit_app
 python -m venv .venv
 # Windows:  .venv\Scripts\activate        macOS/Linux:  source .venv/bin/activate
 pip install -r requirements.txt
+python verify_model.py
 streamlit run app.py
 ```
 
-The dashboard opens at http://localhost:8501. To check the solvers first: `python verify_worked_example.py`.
-
-## Solvers
-
-Pick the solver in the sidebar. Only the ones installed on the machine are listed.
-
-* **Gurobi (`gurobipy`)**: `pip install gurobipy` includes a free size-limited license, which is
-  large enough for this model. With an academic license (free at gurobi.com for FAMU), it uses that instead.
-* **Pyomo + HiGHS**: fully open source, no license needed.
-* **IBM CPLEX (`docplex`)**: `pip install cplex docplex` gives the size-limited Community Edition,
-  enough for this model. A full CPLEX (IBM Academic Initiative) also works.
-* **Enumeration**: tries every toll path. No solver needed; used to check the MIP.
-
-You can remove any solver line from `requirements.txt` you don't want; the app falls back to what is installed.
+The dashboard opens at http://localhost:8501.
 
 ## What the dashboard shows
 
-1. **Optimal toll paths**: for each scenario and present-bias weight ε, the toll per term, start year,
-   value with ε = 1, toll account, and the cost of present bias. Toll-path and value charts. CSV download.
-2. **Year-by-year detail**: for one case, money, bridge traffic, peak-hour route split, traveler costs
-   against no toll, and the scenario payoff. CSV download for the case or for all cases.
-3. **One-year explorer**: pick a year and a toll to see the equilibrium and each scenario's payoff as the toll varies.
-4. **Model**: the equations and the MIP.
+1. **When to toll**: the annual benefit of tolling B(N) at each demand level, with the triggers of the
+   time-consistent, naïve and sophisticated authorities, and the share of simulated demand paths in which
+   tolling has started by each year. The table lists each rule's trigger, median start year, value and cost of
+   present bias, with the myopic rule of Li and Guo (2017) and a deterministic benchmark.
+2. **Within-year market**: for one demand level, the objective against the toll and the hourly equilibrium.
+3. **Data**: the INRIX market demand, sample counts, route attributes, expansion factors, known limitations and sources.
+4. **Model**: the equations, each with its manuscript number and source.
 
-**Chart view.** Charts stay fixed when touched. Turn on *Allow zoom and pan on charts* in the sidebar to zoom; then double-click a chart, use the toolbar's **Reset axes** button, or click **↺ Reset all charts to original view** to go back.
+## How it computes
 
-## How the optimization works
+1. For each demand level N, every hour of an average weekday and weekend day is solved as an elastic-demand
+   equilibrium (Eqs. 1–4). Potential demand is recovered from the observed flows by inverting Eq. 3.
+2. The toll is chosen to maximize annual welfare (or net toll revenue) by a grid search followed by a
+   golden-section search (Eq. 10). The gain over no toll is B(N) (Eq. 11).
+3. B(N) is fitted by Eq. 13, with the constant fixed at minus the annual fixed toll cost.
+4. The expected payoff F(N) and the triggers follow Eqs. 18–32. Start times come from simulated paths of the
+   jump-diffusion (Eq. 15).
 
-The traffic equilibrium (elastic demand, BPR travel times) is solved in Python by bisection for every
-year and toll level. The toll choice is then a small mixed-integer program: binary `x[k, j] = 1` if
-term k charges toll level j, one level per term, once tolling starts it continues, and the capital
-cost is paid in the start term. Scenario 3 adds the finance constraint (net toll revenue covers the
-toll system and the services). With ε < 1, each administration re-solves the MIP when it takes office,
-with the earlier terms fixed, and keeps only its own term (the naive administration).
+Simplifications: the market is one west–east origin–destination pair; observed Garcon Point trips are held
+fixed, and diversion to Garcon Point happens only when the bridge's cost reaches the Garcon route cost; one toll
+applies to all hours.
 
-## Put it online as a website (free)
+## Put it online
 
-The app is ready for **Streamlit Community Cloud**, which runs it 24/7 at a public link such as
-`https://bridge-toll.streamlit.app`. Everything runs on their server, so visitors need nothing installed.
-
-1. **Make a GitHub repository.** Sign in at github.com → **New repository** → name it e.g. `bridge-toll-dashboard`
-   (public is simplest) → **Create** → **uploading an existing file** → drag in everything in this folder,
-   *including the `.streamlit` folder* → **Commit changes**.
-   (On Windows, hidden-looking folders like `.streamlit` still upload if you drag the whole folder contents.)
-2. **Deploy.** Go to https://share.streamlit.io → **Continue with GitHub** → **Create app** →
-   **Deploy a public app from GitHub** → pick the repository, branch `main`, main file `app.py` →
-   (optional) choose a custom subdomain → **Advanced settings: Python 3.12** → **Deploy**.
-3. First start takes 3–5 minutes while it installs the packages. After that, share the link.
-   Every change you commit to GitHub updates the website automatically.
-
-**Solvers online:** Pyomo + HiGHS is open source and always works. Gurobi and CPLEX install with their free
-size-limited licenses, which are large enough for this model, so they also work online. Your FAMU academic
-Gurobi license is tied to your own computer and is not needed for the website. If a solver ever fails to
-install online, delete its lines from `requirements.txt`; the dashboard lists only the solvers it finds.
+The app runs on **Streamlit Community Cloud**: at https://share.streamlit.io, create an app from this
+repository, branch `main`, main file `app.py`. Every commit to `main` updates the website.

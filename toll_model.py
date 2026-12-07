@@ -1,378 +1,370 @@
 """
-Simplified bridge-toll model: equilibrium, economics and toll optimization.
+Bridge toll timing model: when to start tolling the Pensacola Bay Bridge, and at what level.
 
-Matches Bridge_Toll_Simplified_Model.docx and solver/simple_model.py (same equations and defaults).
+Implements the manuscript "When to toll a bridge" (Shuvro, Guo and Ozguven). Equation numbers in the
+comments refer to that manuscript; the source paper and equation of each one are given beside it.
 
-  * Traffic equilibrium (Steps 3-4): elastic-demand Wardrop equilibrium on two routes
-    (tolled bridge + free route, BPR travel times), solved in Python by bisection on the trip cost mu.
-  * Economics (Step 5): crossings, revenue, collection cost, profit, consumer surplus, total travel
-    cost TC, cost of trips given up X, services returned S, net toll account F.
-  * Scenarios (Step 6): 1 operator profit, 2 social welfare, 3 total-cost minimization with the
-    finance constraint (23).
-  * Present bias (Steps 7-8): weight 1 on the deciding administration's own term, eps afterwards.
-    eps = 1 -> one plan for the whole horizon (24); eps < 1 -> naive re-planning each term (25).
+  Within-year travel market (one static equilibrium per hour and day type)
+    Eq. 1-2   generalized cost, linear bridge delay ........ Li and Guo (2017), Eqs. 1, 3
+    Eq. 3     exponential elastic demand, demand ~ N ....... Li and Guo (2017), Eq. 8; Guo et al. (2018), assumption 2
+    Eq. 4     user equilibrium on two routes ............... Wardrop (1952)  (not in the three papers)
+    Eq. 6-9   consumer surplus, revenue, collection cost,
+              annual social welfare ........................ Guo et al. (2018) Eq. F.3; Li and Guo (2017) Eqs. 30-36
+    Eq. 10-11 optimal toll and annual benefit B(N) ......... Li and Guo (2017) Eqs. 37-39
+    Eq. 13    B(N) ~ b0 + b1 sqrt(N) + b2 N ................ form of Guo et al. (2023) Eqs. 9, 13 (fitted here)
+  Timing under uncertainty and present bias
+    Eq. 14-16 jump-diffusion demand ........................ Guo et al. (2023) Eqs. 18-20
+    Eq. 17-19 expected payoff F(N) = l0 + l1 sqrt(N) + l2 N  Guo et al. (2023) Eqs. 21-29
+    Eq. 23    characteristic equation ...................... Guo et al. (2023) Eq. 33; Guo et al. (2018) Eq. 28
+    Eq. 26    time-consistent trigger N* ................... Guo et al. (2023) Eq. 40
+    Eq. 29    naive trigger N^N ............................ Guo et al. (2018) Eq. 29, with a constant term
+    Eq. 32    sophisticated trigger N^S .................... Guo et al. (2018) Eq. 38, with a constant term
+    Eq. 33    myopic rule .................................. Li and Guo (2017) Eqs. 38, 40
+    Eq. 34    deterministic benchmark ...................... Guo et al. (2023) Eqs. 14-17
+    Eq. 35    cost of present bias
 
-The toll choice is a small mixed-integer program: binary x[k, j] = 1 if term k charges toll level j,
-with "once tolling starts it does not stop" and the capital cost charged in the start year.
-It can be solved with Gurobi (gurobipy), Pyomo + HiGHS, or IBM CPLEX (docplex); an exhaustive
-enumeration is also provided as a check.
+Simplifications in this dashboard (stated in the app as well):
+  * the market is aggregated to one west-east origin-destination pair;
+  * trips observed on the Garcon Point Bridge are held fixed (their toll revenue cancels in B(N)); travelers
+    on the Pensacola Bay Bridge divert to Garcon Point only when the bridge's cost reaches the Garcon route
+    cost, and the Garcon route is treated as uncongested;
+  * one toll applies to all hours; trip start hour stands in for crossing hour;
+  * in Eq. 13 the constant b0 is fixed at B(0) = -(fixed annual toll cost), and b1, b2 are fitted.
+
+Solvers (all free, from SciPy): the hourly equilibrium is solved exactly with the Lambert W function
+(scipy.special.lambertw); the toll level by bounded scalar optimization after a coarse grid
+(scipy.optimize.minimize_scalar); roots and thresholds by Brent's method (scipy.optimize.brentq).
+
+Data: data/market_hourly.csv, a sample of hourly market demand derived from INRIX trips (see data/README.md).
 """
 from __future__ import annotations
 
-import itertools
+import io
 import math
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
+from scipy.optimize import brentq, minimize_scalar
+from scipy.special import lambertw
+
+HERE = Path(__file__).parent
+
+# ----------------------------------------------------------------------------------------- data
+# Expanded INRIX west-east market trips, 3-16 Aug 2020, by trip start hour (format: data/README.md).
+DATA_FILE = HERE / "data" / "market_hourly.csv"
+COLUMNS = ["day_type", "hour", "garcon_point_veh", "pensacola_bay_veh"]
+DAY_TYPES = ("weekday", "weekend")
+DAYS_PER_YEAR = {"weekday": 261, "weekend": 104}
+
+# Median route attributes of market trips (INRIX): length (km) and travel time (h)
+ROUTE = dict(L2=27.22, T2=34.04 / 60, L1=63.04, T1=57.35 / 60)
 
 
-# ----------------------------------------------------------------------------------------- inputs
-@dataclass
+def load_data(csv_text: str | None = None) -> pd.DataFrame | None:
+    """Hourly market demand from csv_text if given, otherwise from data/market_hourly.csv.
+    Returns None when neither is available."""
+    if csv_text and csv_text.strip():
+        df = pd.read_csv(io.StringIO(csv_text.strip()))
+    elif DATA_FILE.exists():
+        df = pd.read_csv(DATA_FILE)
+    else:
+        return None
+    missing = [c for c in COLUMNS if c not in df.columns]
+    if missing or len(df) != 48 or set(df.day_type) != set(DAY_TYPES):
+        raise ValueError(f"Hourly data must have 48 rows (24 hours x weekday/weekend) and columns {COLUMNS}; "
+                         f"missing {missing}, rows {len(df)}.")
+    return df.sort_values(["day_type", "hour"]).reset_index(drop=True)[COLUMNS]
+
+
+GARCON_TOLLS = {"$4.50 (FY2020 SunPass, data period)": 4.50, "$2.30 (SunPass, from 28 Sep 2025)": 2.30}
+
+
+@dataclass(frozen=True)
 class Params:
-    H: int = 16                 # planning horizon (years)
-    eta: int = 4                # length of one administration term (years)
-    r: float = 0.05             # interest rate
-    Q0_peak: float = 7500.0     # potential trips per hour in year 0, peak
-    Q0_off: float = 2500.0      # potential trips per hour in year 0, off-peak
-    n_peak: float = 4.0         # peak hours per day
-    n_off: float = 12.0         # off-peak hours per day
-    Nd: float = 250.0           # weekdays per year
-    g: float = 0.06             # yearly demand growth
-    VOT: float = 15.0           # value of travel time ($/hour)
-    omega: float = 0.08         # demand sensitivity (per $)
-    t01: float = 0.25           # bridge free-flow time (hours)
-    t02: float = 0.45           # free route free-flow time (hours)
-    kap1: float = 3000.0        # bridge capacity (veh/hour)
-    kap2: float = 3000.0        # free route capacity (veh/hour)
-    o1: float = 2.0             # bridge operating cost ($/trip)
-    o2: float = 3.0             # free route operating cost ($/trip)
-    bpr_a: float = 0.15         # BPR alpha
-    bpr_b: float = 4.0          # BPR beta
-    CP: float = 10e6            # capital cost of the toll system ($, paid in start year)
-    CA0: float = 1.0e6          # fixed yearly collection cost ($)
-    cA: float = 0.10            # collection cost per crossing ($)
-    nuS: float = 0.9            # Scenario 3: share of net revenue returned as services
-    theta: float = 1.0          # Scenario 3: value to travelers of $1 of services
-    tolls: tuple = (0.0, 1.0, 2.0, 3.0, 4.0)
-
-    @property
-    def K(self) -> int:
-        return math.ceil(self.H / self.eta)
-
-    @property
-    def periods(self):
-        return (("peak", self.Q0_peak, self.n_peak), ("off-peak", self.Q0_off, self.n_off))
+    # travel market (illustrative, to be calibrated)
+    xi: float = 20.0            # value of time ($/h)
+    cv: float = 0.20            # vehicle operating cost ($/km)
+    omega: float = 0.04         # demand sensitivity (1/$)
+    delay_min: float = 10.0     # bridge delay in the busiest observed hour (min): sets t_m in Eq. 2
+    tau1: float = 4.50          # existing Garcon Point toll ($)
+    c4: float = 0.10            # collection cost per transaction, Pensacola Bay Bridge ($)
+    c4g: float = 0.10           # collection cost per transaction, Garcon Point ($)
+    fixed_M: float = 2.0        # fixed + operating cost of the new toll ($M/yr): c0 + c3
+    objective: str = "welfare"  # "welfare" (Eq. 9) or "revenue" (net toll revenue)
+    # timing
+    K_M: float = 10.0           # one-time capital cost ($M)
+    Delta: float = 2.0          # implementation lag (yr)
+    eta: float = 0.025          # demand drift
+    sigma: float = 0.08         # demand volatility
+    lamJ: float = 0.05          # jump intensity (per yr)
+    U: float = -0.20            # relative jump size (downward)
+    rho: float = 0.06           # discount rate (Guo et al. 2018 example)
+    eps: float = 0.8            # present-bias factor (Guo et al. 2018 example)
+    lam: float = 0.2            # arrival rate of new decision-makers (Guo et al. 2018 example)
+    # computation
+    n_grid: int = 15
+    N_max: float = 5.0
+    n_paths: int = 2000
+    horizon: int = 50
+    seed: int = 12345
 
 
-SCENARIOS = {1: "1 Operator profit", 2: "2 Social welfare", 3: "3 Total cost (agency)"}
+# --------------------------------------------------------------------------- within-year market
+class Market:
+    """One equilibrium per hour and day type, vectorized over the 48 hours."""
 
-
-# ------------------------------------------------------------------------------ traffic equilibrium
-class Model:
-    def __init__(self, p: Params):
+    def __init__(self, p: Params, data: pd.DataFrame):
         self.p = p
-        self._ue = {}
-        self._year = {}
-        self.base = {y: self.year(y, 0.0, start=False) for y in range(p.H)}
+        self.hours = data[["day_type", "hour"]].copy()
+        self.v_obs = data.pensacola_bay_veh.to_numpy(float)
+        self.g_obs = data.garcon_point_veh.to_numpy(float)
+        self.days = data.day_type.map(DAYS_PER_YEAR).to_numpy(float)
+        self.peak = float(self.v_obs.max())                              # busiest observed hour (veh/h)
+        delay = max(p.delay_min, 0.01) / 60.0
+        self.a = delay / self.peak                                       # t_m * bridge length (h per veh/h)
+        median_flow = float(np.median(data.loc[data.day_type == "weekday", "pensacola_bay_veh"]))
+        T2_free = ROUTE["T2"] - self.a * median_flow                     # free-flow part of T^0
+        self.A2 = p.xi * T2_free + p.cv * ROUTE["L2"]                     # Eq. 1 without delay and toll
+        self.c1 = p.xi * ROUTE["T1"] + p.cv * ROUTE["L1"] + p.tau1        # Garcon route cost
+        mu_obs = self.A2 + p.xi * self.a * self.v_obs                     # observed cost, no toll on the bridge
+        self.qbar0 = self.v_obs * np.exp(p.omega * mu_obs)               # Eq. 3 inverted at observed costs
 
-    def ue(self, Qbar: float, tau: float):
-        """Elastic-demand Wardrop equilibrium on two routes (eqs. 6-9). Returns v1, v2, q, mu."""
-        key = (round(Qbar, 1), tau)
-        if key in self._ue:
-            return self._ue[key]
+    def equilibrium(self, N: float, tau: float):
+        """Eqs. 1-4 for all 48 hours. Returns dict of arrays q, V1 (diverted to Garcon), V2, mu."""
+        p, b = self.p, self.p.xi * self.a
+        qb = N * self.qbar0
+        A = self.A2 + tau
+        # q_bar e^{-omega mu} = (mu - A)/b has the exact solution mu = A + W(omega b q_bar e^{-omega A}) / omega
+        x = np.real(lambertw(p.omega * b * qb * np.exp(-p.omega * A))) / p.omega
+        mu = A + x
+        V2 = x / b
+        V1 = np.zeros_like(mu)
+        over = mu > self.c1                                              # Garcon route becomes used
+        if over.any():
+            mu = np.where(over, self.c1, mu)
+            V2 = np.where(over, np.maximum(0.0, (self.c1 - A) / b), V2)
+            q = qb * np.exp(-p.omega * mu)
+            V1 = np.where(over, np.maximum(0.0, q - V2), 0.0)
+        return dict(q=V1 + V2, V1=V1, V2=V2, mu=mu)
+
+    def annual(self, N: float, tau: float) -> dict:
+        """Eqs. 6-9 summed over the year. Garcon trips held fixed are omitted (they cancel in B)."""
         p = self.p
-        Qbar = key[0]
-
-        def flow(mu, t0, kap, o, toll):
-            x = (mu - o - toll) / (p.VOT * t0) - 1.0
-            return 0.0 if x <= 0 else kap * (x / p.bpr_a) ** (1.0 / p.bpr_b)
-
-        lo, hi = 0.0, 500.0
-        for _ in range(80):
-            mu = 0.5 * (lo + hi)
-            f = (flow(mu, p.t01, p.kap1, p.o1, tau) + flow(mu, p.t02, p.kap2, p.o2, 0.0)
-                 - Qbar * math.exp(-p.omega * mu))
-            lo, hi = (mu, hi) if f < 0 else (lo, mu)
-        mu = 0.5 * (lo + hi)
-        v1 = flow(mu, p.t01, p.kap1, p.o1, tau)
-        v2 = flow(mu, p.t02, p.kap2, p.o2, 0.0)
-        out = (v1, v2, v1 + v2, mu)
-        self._ue[key] = out
-        return out
-
-    # ------------------------------------------------------------------------------- one year
-    def year(self, y: int, tau: float, start: bool) -> dict:
-        """One year (eqs. 10-17). Collection cost applies whenever tau > 0; capital cost in start year."""
-        key = (y, tau, start)
-        if key in self._year:
-            return self._year[key]
-        p = self.p
+        e = self.equilibrium(N, tau)
         on = tau > 0
-        V = R = CS = TC = X = 0.0
-        peak = {}
-        for name, Q0, n in p.periods:
-            Qb = Q0 * (1 + p.g) ** y                                     # (5)
-            v1, v2, q, mu = self.ue(Qb, tau)
-            k = p.Nd * n
-            V += k * v1
-            R += k * tau * v1
-            CS += k * q / p.omega
-            TC += k * q * mu
-            X += k * ((Qb - q) / p.omega - q * mu)
-            if name == "peak":
-                peak = dict(peak_bridge_vph=v1, peak_free_vph=v2, peak_trips_vph=q, peak_trip_cost=mu)
-        Cc = (p.CA0 + p.cA * V) if on else 0.0
-        Pi = R - Cc - (p.CP if start else 0.0)
-        S = p.nuS * max(0.0, R - Cc)
-        out = dict(V=V, R=R, CS=CS, TC=TC, X=X, Cc=Cc, Pi=Pi, S=S, F=Pi - S, **peak)
-        self._year[key] = out
-        return out
+        cs = np.sum(self.days * e["q"]) / p.omega                        # Eq. 6
+        rev2 = tau * np.sum(self.days * e["V2"])                         # Eq. 7, new toll
+        garcon = (p.tau1 - p.c4g) * np.sum(self.days * e["V1"])          # diverted trips on Garcon
+        trans = p.c4 * np.sum(self.days * e["V2"]) if on else 0.0        # Eq. 8, per transaction
+        fixed = p.fixed_M * 1e6 if on else 0.0                           # Eq. 8, c0 + c3
+        sw = cs + rev2 + garcon - trans - fixed                          # Eq. 9
+        net_rev = rev2 - trans - fixed
+        return dict(sw=sw, net_rev=net_rev, crossings=np.sum(self.days * e["V2"]),
+                    diverted=np.sum(self.days * e["V1"]), trips=np.sum(self.days * e["q"]))
 
-    def G(self, sc: int, o: dict, y: int) -> float:
-        """Yearly payoff against no toll (eqs. 18-20)."""
-        b = self.base[y]
-        if sc == 1:
-            return o["Pi"]
-        if sc == 2:
-            return (o["CS"] - b["CS"]) + o["Pi"]
-        return -((o["TC"] + o["X"] - self.p.theta * o["S"]) - (b["TC"] + b["X"]))
+    def objective(self, N, tau):
+        a = self.annual(N, tau)
+        return a["net_rev"] if self.p.objective == "revenue" else a["sw"]
 
-    # ------------------------------------------------------------------------------- plans
-    def term_start(self, k):
-        return k * self.p.eta
+    def best_toll(self, N: float):
+        """Eq. 10 (Algorithm 3): coarse grid, then SciPy bounded scalar optimization. Returns (tau*, B(N))."""
+        grid = np.concatenate([np.arange(0.5, 10.0, 0.5), np.arange(10.0, 41.0, 1.0)])
+        vals = [self.objective(N, t) for t in grid]
+        i = int(np.argmax(vals))
+        lo, hi = max(0.01, grid[i] - 1.0), grid[i] + 1.0
+        res = minimize_scalar(lambda t: -self.objective(N, t), bounds=(lo, hi), method="bounded",
+                              options=dict(xatol=1e-4))
+        tau = float(res.x)
+        base = 0.0 if self.p.objective == "revenue" else self.annual(N, 0.0)["sw"]
+        return tau, self.objective(N, tau) - base                        # Eq. 11
 
-    def weight(self, y, k, eps):
-        """Weight that the administration of term k puts on year y (Step 7)."""
-        p = self.p
-        t0, t1 = k * p.eta, min((k + 1) * p.eta, p.H)
-        if y < t0:
-            return 0.0
-        return (1.0 if y < t1 else eps) * (1 / (1 + p.r)) ** (y - t0)
-
-    def run(self, plan, sc):
-        """Year-by-year outcome of a toll plan (one toll per term)."""
-        p = self.p
-        rows, started = [], False
-        for y in range(p.H):
-            tau = plan[y // p.eta]
-            start = tau > 0 and not started
-            started = started or tau > 0
-            o = self.year(y, tau, start)
-            rows.append((self.G(sc, o, y), o, tau, start))
-        return rows
-
-    def value(self, plan, sc, k=0, eps=1.0):
-        return sum(self.weight(y, k, eps) * g for y, (g, *_rest) in enumerate(self.run(plan, sc)))
-
-    def finance(self, plan):
-        d = 1 / (1 + self.p.r)
-        return sum(d ** y * o["F"] for y, (_, o, *_r) in enumerate(self.run(plan, 3)))
-
-    def table(self, plan, sc):
-        rows = []
-        b = self.base
-        for y, (g, o, tau, start) in enumerate(self.run(plan, sc)):
-            rows.append(dict(
-                year=y, term=y // self.p.eta + 1, toll=tau, start_year=start,
-                payoff_G=g,
-                bridge_crossings=o["V"], bridge_crossings_no_toll=b[y]["V"],
-                revenue=o["R"], collection_cost=o["Cc"],
-                capital_cost=self.p.CP if start else 0.0, profit=o["Pi"],
-                consumer_surplus_change=o["CS"] - b[y]["CS"],
-                TC=o["TC"], TC_no_toll=b[y]["TC"], X=o["X"], X_no_toll=b[y]["X"],
-                services_S=o["S"], toll_account_F=o["F"],
-                peak_bridge_vph=o["peak_bridge_vph"], peak_free_route_vph=o["peak_free_vph"],
-                peak_trips_vph=o["peak_trips_vph"], peak_trip_cost=o["peak_trip_cost"],
-                peak_bridge_vph_no_toll=b[y]["peak_bridge_vph"],
-                peak_free_route_vph_no_toll=b[y]["peak_free_vph"],
-            ))
-        return pd.DataFrame(rows)
+    def hourly_table(self, N: float, tau: float) -> pd.DataFrame:
+        e0, e = self.equilibrium(N, 0.0), self.equilibrium(N, tau)
+        return pd.DataFrame(dict(day_type=self.hours.day_type, hour=self.hours.hour,
+                                 bridge_no_toll=e0["V2"], bridge_with_toll=e["V2"],
+                                 diverted_to_garcon=e["V1"], trips_given_up=e0["q"] - e["q"],
+                                 garcon_observed=N * self.g_obs))
 
 
-# ------------------------------------------------------------------------------ optimization
-def _coefficients(m: Model, sc: int):
-    """Payoff and toll-account coefficients per (year, toll level), without the capital cost,
-    plus the capital-cost coefficient of the payoff in the start year."""
-    p = m.p
-    g, f = {}, {}
-    for y in range(p.H):
-        for j, tau in enumerate(p.tolls):
-            o = m.year(y, tau, start=False)
-            g[y, j] = m.G(sc, o, y)
-            f[y, j] = o["F"]
-    cap_in_payoff = -p.CP if sc in (1, 2) else 0.0       # Scenario 3's payoff has no capital term
-    return g, f, cap_in_payoff
+# ------------------------------------------------------------------------------ benefit function
+def benefit_curve(p: Params, data: pd.DataFrame, progress=None) -> pd.DataFrame:
+    m = Market(p, data)
+    Ns = np.linspace(0.5, p.N_max, p.n_grid)
+    rows = []
+    for i, N in enumerate(Ns):
+        rows.append((N, *m.best_toll(N)))
+        if progress:
+            progress((i + 1) / len(Ns), f"Optimizing the toll at demand level {i + 1} of {len(Ns)}")
+    return pd.DataFrame(rows, columns=["N", "toll", "B"])
 
 
-def _build_and_solve(m: Model, sc: int, k_view: int, eps: float, fixed: tuple, backend: str):
-    """Best plan from the view of term k_view, with terms < k_view fixed. Returns plan or None."""
-    p = m.p
-    K, J = p.K, range(len(p.tolls))
-    pos = [j for j in J if p.tolls[j] > 0]
-    has_zero = any(t == 0 for t in p.tolls)
-    g, f, capg = _coefficients(m, sc)
-    d = 1 / (1 + p.r)
-    w = {y: m.weight(y, k_view, eps) for y in range(p.H)}
-    term_years = {k: [y for y in range(p.H) if y // p.eta == k] for k in range(K)}
-
-    obj_x = {(k, j): sum(w[y] * g[y, j] for y in term_years[k]) for k in range(K) for j in J}
-    obj_z = {k: w[term_years[k][0]] * capg for k in range(K)}
-    fin_x = {(k, j): sum(d ** y * f[y, j] for y in term_years[k]) for k in range(K) for j in J}
-    fin_z = {k: -p.CP * d ** term_years[k][0] for k in range(K)}
-
-    if backend == "gurobi":
-        import gurobipy as gp
-        from gurobipy import GRB
-        mdl = gp.Model("toll")
-        mdl.Params.OutputFlag = 0
-        x = mdl.addVars(K, len(p.tolls), vtype=GRB.BINARY, name="x")
-        z = mdl.addVars(K, lb=0.0, ub=1.0, name="z")          # 1 in the term tolling starts
-        for k in range(K):
-            mdl.addConstr(x.sum(k, "*") == 1)
-            on_k = gp.quicksum(x[k, j] for j in pos)
-            on_prev = gp.quicksum(x[k - 1, j] for j in pos) if k > 0 else 0
-            mdl.addConstr(on_k >= on_prev)                     # once started, stays positive (eq. 3)
-            mdl.addConstr(z[k] == on_k - on_prev)
-        for k, tau in enumerate(fixed):
-            mdl.addConstr(x[k, p.tolls.index(tau)] == 1)
-        if sc == 3:
-            mdl.addConstr(gp.quicksum(fin_x[k, j] * x[k, j] for k in range(K) for j in J)
-                          + gp.quicksum(fin_z[k] * z[k] for k in range(K)) >= 0)   # (23)
-        mdl.setObjective(gp.quicksum(obj_x[k, j] * x[k, j] for k in range(K) for j in J)
-                         + gp.quicksum(obj_z[k] * z[k] for k in range(K)), GRB.MAXIMIZE)
-        mdl.Params.MIPGap = 1e-9
-        mdl.optimize()
-        if mdl.Status != GRB.OPTIMAL:
-            return None
-        return tuple(p.tolls[max(J, key=lambda j: x[k, j].X)] for k in range(K))
-
-    if backend == "pyomo":
-        import pyomo.environ as pe
-        mdl = pe.ConcreteModel()
-        mdl.K, mdl.J = pe.Set(initialize=range(K)), pe.Set(initialize=list(J))
-        mdl.x = pe.Var(mdl.K, mdl.J, domain=pe.Binary)
-        mdl.z = pe.Var(mdl.K, bounds=(0, 1))
-        on = lambda k: sum(mdl.x[k, j] for j in pos) if k >= 0 else 0
-        mdl.one = pe.Constraint(mdl.K, rule=lambda b, k: sum(b.x[k, j] for j in J) == 1)
-        mdl.mono = pe.Constraint(mdl.K, rule=lambda b, k: on(k) >= on(k - 1) if k > 0 else pe.Constraint.Skip)
-        mdl.zdef = pe.Constraint(mdl.K, rule=lambda b, k: b.z[k] == on(k) - on(k - 1))
-        mdl.fix = pe.ConstraintList()
-        for k, tau in enumerate(fixed):
-            mdl.fix.add(mdl.x[k, p.tolls.index(tau)] == 1)
-        if sc == 3:
-            mdl.fin = pe.Constraint(expr=sum(fin_x[k, j] * mdl.x[k, j] for k in range(K) for j in J)
-                                    + sum(fin_z[k] * mdl.z[k] for k in range(K)) >= 0)
-        mdl.obj = pe.Objective(expr=sum(obj_x[k, j] * mdl.x[k, j] for k in range(K) for j in J)
-                               + sum(obj_z[k] * mdl.z[k] for k in range(K)), sense=pe.maximize)
-        res = pe.SolverFactory("appsi_highs").solve(mdl, load_solutions=False)
-        if res.solver.termination_condition != pe.TerminationCondition.optimal:
-            return None
-        mdl.solutions.load_from(res)
-        return tuple(p.tolls[max(J, key=lambda j: pe.value(mdl.x[k, j]))] for k in range(K))
-
-    if backend == "cplex":
-        from docplex.mp.model import Model as CpxModel
-        mdl = CpxModel(name="toll")
-        x = {(k, j): mdl.binary_var(name=f"x_{k}_{j}") for k in range(K) for j in J}
-        z = {k: mdl.continuous_var(lb=0, ub=1, name=f"z_{k}") for k in range(K)}
-        on = lambda k: mdl.sum(x[k, j] for j in pos) if k >= 0 else 0
-        for k in range(K):
-            mdl.add_constraint(mdl.sum(x[k, j] for j in J) == 1)
-            if k > 0:
-                mdl.add_constraint(on(k) >= on(k - 1))
-            mdl.add_constraint(z[k] == on(k) - on(k - 1))
-        for k, tau in enumerate(fixed):
-            mdl.add_constraint(x[k, p.tolls.index(tau)] == 1)
-        if sc == 3:
-            mdl.add_constraint(mdl.sum(fin_x[k, j] * x[k, j] for k in range(K) for j in J)
-                               + mdl.sum(fin_z[k] * z[k] for k in range(K)) >= 0)
-        mdl.maximize(mdl.sum(obj_x[k, j] * x[k, j] for k in range(K) for j in J)
-                     + mdl.sum(obj_z[k] * z[k] for k in range(K)))
-        mdl.parameters.mip.tolerances.mipgap = 1e-9
-        sol = mdl.solve()
-        if sol is None:
-            return None
-        return tuple(p.tolls[max(J, key=lambda j: sol.get_value(x[k, j]))] for k in range(K))
-
-    # exhaustive enumeration (check)
-    best, bestv = None, -math.inf
-    for pl in itertools.product(p.tolls, repeat=K):
-        if pl[:len(fixed)] != tuple(fixed):
-            continue
-        st, ok = False, True
-        for t in pl:
-            if st and t == 0:
-                ok = False
-            st = st or t > 0
-        if not ok or (sc == 3 and m.finance(pl) < 0):
-            continue
-        v = m.value(pl, sc, k_view, eps)
-        if v > bestv + 1e-6:
-            best, bestv = pl, v
-    return best
+def fit_benefit(df: pd.DataFrame, p: Params) -> dict:
+    """Eq. 13 with b0 fixed at B(0) = -(c0 + c3); b1, b2 by least squares."""
+    b0 = -p.fixed_M * 1e6
+    X = np.column_stack([np.sqrt(df.N), df.N])
+    b, *_ = np.linalg.lstsq(X, df.B - b0, rcond=None)
+    fit = b0 + X @ b
+    ss, st = np.sum((df.B - fit) ** 2), np.sum((df.B - df.B.mean()) ** 2)
+    return dict(beta=(b0, float(b[0]), float(b[1])), r2=float(1 - ss / st),
+                max_err=float(np.max(np.abs(df.B - fit)) / np.max(np.abs(df.B))))
 
 
-def available_backends():
-    out = []
-    try:
-        import gurobipy as gp
-        e = gp.Env(empty=True); e.setParam("OutputFlag", 0); e.start(); e.dispose()
-        out.append("gurobi")
-    except Exception:
-        pass
-    try:
-        import pyomo.environ as pe
-        if pe.SolverFactory("appsi_highs").available():
-            out.append("pyomo")
-    except Exception:
-        pass
-    try:
-        from docplex.mp.model import Model as CpxModel
-        CpxModel().solve()
-        out.append("cplex")
-    except Exception:
-        pass
-    out.append("enumeration")
+def B_fit(beta, N):
+    return beta[0] + beta[1] * np.sqrt(N) + beta[2] * N
+
+
+# ------------------------------------------------------------------------------ timing
+def timing(beta, p: Params) -> dict:
+    """Eqs. 17-32. Returns l's, roots b1 b2, thresholds and values; 'ok' False with a message if none."""
+    EU = lambda g: (1 + p.U) ** g
+    kappa = lambda j: (j / 2) * p.eta + p.sigma ** 2 / 2 * (j / 2) * (j / 2 - 1) + p.lamJ * (EU(j / 2) - 1)
+    k1, k2 = kappa(1), kappa(2)
+    out = dict(ok=True, msg="", k1=k1, k2=k2)
+    if not (p.rho > k1 and p.rho > k2):
+        return dict(out, ok=False, msg="The discount rate must exceed κ₁ and κ₂ (Eq. 19). Lower the growth or raise ρ.")
+    K = p.K_M * 1e6
+    l0 = beta[0] * math.exp(-p.rho * p.Delta) / p.rho - K                          # Eq. 19
+    l1 = beta[1] * math.exp((k1 - p.rho) * p.Delta) / (p.rho - k1)
+    l2 = beta[2] * math.exp((k2 - p.rho) * p.Delta) / (p.rho - k2)
+    F = lambda N: l0 + l1 * math.sqrt(N) + l2 * N                                    # Eq. 18
+
+    def broot(r):                                                                    # Eq. 23
+        psi = lambda b: 0.5 * p.sigma ** 2 * b * (b - 1) + p.eta * b + p.lamJ * EU(b) - (p.lamJ + r)
+        if psi(1.0) >= 0:
+            return float("nan")
+        hi = 2.0
+        while psi(hi) < 0:
+            hi *= 2
+        return brentq(psi, 1.0, hi, xtol=1e-14)
+
+    b1, b2 = broot(p.rho), broot(p.rho + p.lam)
+    out.update(l0=l0, l1=l1, l2=l2, b1=b1, b2=b2, F=F)
+    if not b1 > 1:
+        return dict(out, ok=False, msg="No root b₁ > 1: needs η + λJ·E[U] < ρ (Guo et al. 2023, Eq. 34).")
+
+    def trigger(b):                                                                  # Eq. 26 / 32
+        if l2 <= 0:
+            return float("nan")
+        D = l1 ** 2 * (2 * b - 1) ** 2 - 16 * l0 * l2 * b * (b - 1)
+        if D < 0:
+            return float("nan")
+        x = (l1 * (1 - 2 * b) + math.sqrt(D)) / (4 * l2 * (b - 1))
+        return x * x if x > 0 else float("nan")
+
+    Ns = trigger(b1)
+    if not Ns > 0:
+        return dict(out, ok=False, msg="No finite trigger: the fitted benefit does not grow with demand (l₂ ≤ 0), "
+                                       "so the authority never tolls under these inputs.")
+    a1 = F(Ns) / Ns ** b1
+    bt = (1 - p.eps) * b2 + p.eps * b1
+    NS = trigger(bt)
+    g = lambda N: (b2 * l0 + (b2 - 0.5) * l1 * math.sqrt(N) + (b2 - 1) * l2 * N
+                   - p.eps * a1 * (b2 - b1) * N ** b1)                               # Eq. 29
+    if p.eps >= 1 or p.lam == 0:
+        NN = Ns
+    elif g(1e-9) < 0 <= g(Ns):
+        NN = brentq(g, 1e-9, Ns, xtol=1e-12)
+    else:
+        NN = float("nan")
+    value = lambda Ni: F(Ni) * (1 / Ni) ** b1 if Ni > 1 else F(1.0)                  # value at N0 = 1
+    out.update(Nstar=Ns, NN=NN, NS=NS, a1=a1, bt=bt,
+               value=dict(time_consistent=value(Ns), naive=value(NN), sophisticated=value(NS)),
+               value_fn=value)
     return out
 
 
-def solve(m: Model, sc: int, eps: float, backend: str = "gurobi"):
-    """eps = 1: one plan for the whole horizon (24). eps < 1: naive re-planning each term (25)."""
-    p = m.p
-    if eps >= 1.0:
-        return _build_and_solve(m, sc, 0, 1.0, (), backend)
-    done = ()
-    for k in range(p.K):
-        best = _build_and_solve(m, sc, k, eps, done, backend)
-        if best is None:
-            return None
-        done = done + (best[k],)
-    return done
+def myopic_trigger(beta, p: Params):
+    """Eq. 33: smallest demand from which B(N) - K >= 0 for all higher N (capital charged in the first year)."""
+    K = p.K_M * 1e6
+    h = lambda N: float(B_fit(beta, N)) - K
+    if h(50.0) < 0:
+        return float("nan")
+    low = minimize_scalar(h, bounds=(1e-6, 50.0), method="bounded").x       # B(N) may dip before it rises
+    if h(low) >= 0:
+        return float(1e-6)
+    return float(brentq(h, low, 50.0, xtol=1e-10))
 
 
-def summarize(m: Model, sc: int, eps: float, plan, plan_tc=None) -> dict:
-    p = m.p
-    if plan is None:
-        return dict(scenario=SCENARIOS[sc], eps=eps, toll_path="infeasible", start_year=None,
-                    value_eps1=None, toll_account_pv=None, cost_of_present_bias=None)
-    start = next((k * p.eta for k, t in enumerate(plan) if t > 0), None)
-    v = m.value(plan, sc, 0, 1.0)
-    cpb = (m.value(plan_tc, sc, 0, 1.0) - v) if plan_tc is not None else None
-    return dict(scenario=SCENARIOS[sc], eps=eps,
-                toll_path=", ".join("none" if t == 0 else f"${t:g}" for t in plan),
-                start_year=start, value_eps1=v, toll_account_pv=m.finance(plan),
-                cost_of_present_bias=cpb, plan=plan)
+def deterministic_start(beta, p: Params):
+    """Eq. 34: sigma = lambda_J = 0, best start year by search."""
+    kd = lambda j: j / 2 * p.eta
+    if p.rho <= kd(2):
+        return float("nan")
+    K = p.K_M * 1e6
+    F = lambda N: (beta[0] * math.exp(-p.rho * p.Delta) / p.rho - K
+                   + sum(beta[j] * math.exp((kd(j) - p.rho) * p.Delta) / (p.rho - kd(j)) * N ** (j / 2) for j in (1, 2)))
+    obj = lambda t: math.exp(-p.rho * t) * F(math.exp(p.eta * t))
+    ts = np.arange(0, 80.25, 0.25)
+    i = int(np.argmax([obj(t) for t in ts]))
+    res = minimize_scalar(lambda t: -obj(t), bounds=(max(0.0, ts[i] - 0.25), min(80.0, ts[i] + 0.25)), method="bounded")
+    return float(res.x) if obj(res.x) > 0 else float("inf")
+
+
+def simulate_starts(p: Params, thresholds: dict) -> pd.DataFrame:
+    """Eq. 15 paths (monthly steps); first year each threshold is reached (Eq. 22)."""
+    rng = np.random.default_rng(p.seed)
+    dt, steps = 1 / 12, int(p.horizon * 12)
+    S = p.n_paths
+    x = np.zeros(S)
+    first = {k: np.full(S, np.inf) for k in thresholds}
+    for i in range(steps + 1):
+        N = np.exp(x)
+        for k, th in thresholds.items():
+            if np.isfinite(th):
+                hit = (N >= th) & np.isinf(first[k])
+                first[k][hit] = i * dt
+        x += (p.eta - p.sigma ** 2 / 2) * dt + p.sigma * math.sqrt(dt) * rng.standard_normal(S)
+        jumps = rng.random(S) < p.lamJ * dt
+        x[jumps] += math.log(1 + p.U)
+    return pd.DataFrame(first)
+
+
+# ------------------------------------------------------------------------------ everything
+RULES = [
+    ("time_consistent", "Time-consistent", "Eq. 26 · Guo et al. (2023) Eq. 40"),
+    ("naive", "Naïve", "Eq. 29 · Guo et al. (2018) Eq. 29"),
+    ("sophisticated", "Sophisticated", "Eq. 32 · Guo et al. (2018) Eq. 38"),
+    ("myopic", "Myopic", "Eq. 33 · Li and Guo (2017) Eqs. 38, 40"),
+]
+
+
+def run(p: Params, data: pd.DataFrame, progress=None) -> dict:
+    curve = benefit_curve(p, data, progress)
+    at1 = Market(p, data).best_toll(1.0)
+    fit = fit_benefit(curve, p)
+    T = timing(fit["beta"], p)
+    res = dict(params=p, curve=curve, toll_2020=at1[0], B_2020=at1[1], fit=fit, timing=T,
+               myopic=float("nan"), det_start=float("nan"), starts=None, table=None)
+    if not T["ok"]:
+        return res
+    NM = myopic_trigger(fit["beta"], p)
+    th = dict(time_consistent=T["Nstar"], naive=T["NN"], sophisticated=T["NS"], myopic=NM)
+    if progress:
+        progress(1.0, "Simulating demand paths")
+    starts = simulate_starts(p, th)
+    vals = dict(T["value"])
+    if np.isfinite(NM):
+        vals["myopic"] = T["value_fn"](NM)
+    rows = []
+    for key, name, src in RULES:
+        s = starts[key]
+        thr = th[key]
+        v = vals.get(key, float("nan"))
+        rows.append(dict(rule=name, equation=src, trigger=thr,
+                         median_start=float(np.median(s)) if np.isfinite(thr) else float("nan"),
+                         started_by_20=float(np.mean(s <= 20)) if np.isfinite(thr) else float("nan"),
+                         value=v, cost_of_bias=(vals["time_consistent"] - v) if key != "time_consistent" else 0.0))
+    res.update(myopic=NM, det_start=deterministic_start(fit["beta"], p), starts=starts, table=pd.DataFrame(rows))
+    return res
 
 
 if __name__ == "__main__":
-    import sys
-    be = sys.argv[1] if len(sys.argv) > 1 else available_backends()[0]
-    m = Model(Params())
-    print("backend:", be)
-    for sc in (1, 2, 3):
-        tc = solve(m, sc, 1.0, be)
-        for eps in (1.0, 0.5, 0.2):
-            pl = tc if eps == 1.0 else solve(m, sc, eps, be)
-            s = summarize(m, sc, eps, pl, tc)
-            print(f"Scenario {sc}, eps={eps}: toll per term {pl}, start year {s['start_year']}, "
-                  f"value (eps=1) ${s['value_eps1']/1e6:,.1f}M, toll account ${s['toll_account_pv']/1e6:,.1f}M")
+    data = load_data()
+    if data is None:
+        raise SystemExit(f"No data: {DATA_FILE} is missing.")
+    r = run(Params(), data)
+    print(f"toll at 2020 demand ${r['toll_2020']:.2f}, B = ${r['B_2020']/1e6:.2f}M/yr, fit R2 {r['fit']['r2']:.3f}")
+    print(r["table"].to_string(index=False))
+    print("deterministic start year:", r["det_start"])
