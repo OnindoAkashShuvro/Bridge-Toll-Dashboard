@@ -66,13 +66,14 @@ The dashboard opens at http://localhost:8501.
 
 ## What the dashboard shows
 
-1. **Toll over time**: one chart per scenario (FTE profit, social welfare, total cost for the Mayor) with the median
+1. **Toll over time**: one chart per scenario (profit maximization, social welfare maximization, total cost minimization) with the median
    toll each year for the time-consistent, naïve and sophisticated authority.
 2. **When to toll**: for one scenario, the annual benefit of tolling, the start thresholds, the share of simulated
    demand paths tolled by each year, and a results table with values and the cost of present bias.
 3. **Within-year market**: for one demand level, each scenario's objective against the toll and the hourly traffic.
-4. **Data**: the INRIX demand, sample counts, route attributes, expansion factors, known limitations and sources.
-5. **Model**: each equation explained in words, with its references.
+4. **Compare runs**: save the results of several sets of inputs and compare them side by side.
+5. **Data**: the INRIX demand, sample counts, route attributes, expansion factors, known limitations and sources.
+6. **Model**: each equation explained in words, with its references.
 
 Inputs include the planning horizon (infinite, or finite with a slider or typed number of years), the interest rate
 (2%–11%), the administration term, present bias, value of time (entered, or 48% of an hourly wage following
@@ -93,3 +94,9 @@ Nakamura and Kockelman 2002), and the toll system costs Cₚ (capital, once), C�
 
 The app runs on **Streamlit Community Cloud**: at https://share.streamlit.io, create an app from this
 repository, branch `main`, main file `app.py`. Every commit to `main` updates the website.
+
+## Another bridge
+
+In the sidebar, **Bridge and route data → Enter values** runs the same model for another bridge: download the CSV
+template (`day_type`, `hour`, `bridge_veh`, `alternative_route_veh`; 24 weekday and 24 weekend rows of vehicles per
+hour), upload the filled file, and enter the trip length and time on each route and the toll on the alternative route.

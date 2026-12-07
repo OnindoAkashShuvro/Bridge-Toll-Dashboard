@@ -64,13 +64,16 @@ ROUTE = dict(L2=27.22, T2=34.04 / 60, L1=63.04, T1=57.35 / 60)   # INRIX market 
 GARCON_TOLLS = {"$4.50 (FY2020 SunPass, data period)": 4.50, "$2.30 (SunPass, from 28 Sep 2025)": 2.30}
 VOT_WAGE_SHARE = 0.48   # Nakamura and Kockelman (2002), TR-A 36(5): value of time = 48% of the wage
 
-SCENARIOS = {1: "Scenario 1: FTE profit", 2: "Scenario 2: Social welfare", 3: "Scenario 3: Total cost (Mayor)"}
+SCENARIOS = {1: "Scenario 1: Profit maximization", 2: "Scenario 2: Social welfare maximization",
+             3: "Scenario 3: Total cost minimization"}
 AUTHORITIES = [("time_consistent", "Time-consistent"), ("naive", "Naïve"), ("sophisticated", "Sophisticated")]
 
 
 def load_data(csv_text: str | None = None) -> pd.DataFrame | None:
     if csv_text and csv_text.strip():
         df = pd.read_csv(io.StringIO(csv_text.strip()))
+        df = df.rename(columns={"alternative_route_veh": "garcon_point_veh", "bridge_veh": "pensacola_bay_veh"})
+        df["day_type"] = df["day_type"].astype(str).str.strip().str.lower()
     elif DATA_FILE.exists():
         df = pd.read_csv(DATA_FILE)
     else:
@@ -81,7 +84,7 @@ def load_data(csv_text: str | None = None) -> pd.DataFrame | None:
     return df.sort_values(["day_type", "hour"]).reset_index(drop=True)[COLUMNS]
 
 
-MODEL_VERSION = "2026-12-07"   # app.py reloads this module when the version changes
+MODEL_VERSION = "2026-12-07b"   # app.py reloads this module when the version changes
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,11 @@ class Params:
     omega: float = 0.04         # demand sensitivity (1/$)
     delay_min: float = 10.0     # bridge delay in the busiest observed hour (min): sets t_m in Eq. 2
     tau1: float = 4.50          # existing Garcon Point toll ($)
+    # route length (km) and travel time (min): bridge route (2) and alternative route (1); INRIX medians
+    L2_km: float = ROUTE["L2"]
+    T2_min: float = ROUTE["T2"] * 60
+    L1_km: float = ROUTE["L1"]
+    T1_min: float = ROUTE["T1"] * 60
     # toll system costs (meeting: C_P, C_M, C_A; Li and Guo 2017: c1+c2, c3, c0, c4)
     Cp_M: float = 10.0          # one-time capital and installation cost C_P ($M)
     Cm_M: float = 1.0           # annual operating and maintenance cost C_M ($M/yr)
@@ -148,9 +156,9 @@ class Market:
         self.peak = float(self.v_obs.max())
         self.a = max(p.delay_min, 0.01) / 60.0 / self.peak                  # Eq. 2 slope (h per veh/h)
         median_flow = float(np.median(data.loc[data.day_type == "weekday", "pensacola_bay_veh"]))
-        T2_free = ROUTE["T2"] - self.a * median_flow
-        self.A2 = p.xi * T2_free + p.cv * ROUTE["L2"]                         # Eq. 1 without delay and toll
-        self.c1 = p.xi * ROUTE["T1"] + p.cv * ROUTE["L1"] + p.tau1            # Garcon route cost (incl. toll)
+        T2_free = max(p.T2_min / 60 - self.a * median_flow, 0.1 * p.T2_min / 60)
+        self.A2 = p.xi * T2_free + p.cv * p.L2_km                         # Eq. 1 without delay and toll
+        self.c1 = p.xi * p.T1_min / 60 + p.cv * p.L1_km + p.tau1            # Garcon route cost (incl. toll)
         self.b = p.xi * self.a
         mu_obs = self.A2 + self.b * self.v_obs
         self.qbar0 = self.v_obs * np.exp(p.omega * mu_obs)                   # Eq. 3 inverted at observed costs
