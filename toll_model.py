@@ -81,6 +81,9 @@ def load_data(csv_text: str | None = None) -> pd.DataFrame | None:
     return df.sort_values(["day_type", "hour"]).reset_index(drop=True)[COLUMNS]
 
 
+MODEL_VERSION = "2026-12-07"   # app.py reloads this module when the version changes
+
+
 @dataclass(frozen=True)
 class Params:
     # travel market (illustrative, to be calibrated)

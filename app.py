@@ -4,7 +4,14 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+import importlib
+
 import toll_model as tm
+
+# Streamlit Cloud can keep an older copy of toll_model in memory after a redeploy.
+# Reload it when it does not match the version this page was written for.
+if getattr(tm, "MODEL_VERSION", None) != "2026-12-07":
+    tm = importlib.reload(tm)
 
 st.set_page_config(page_title="Bridge Toll Timing", page_icon="🌉", layout="wide")
 
