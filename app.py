@@ -10,7 +10,7 @@ import toll_model as tm
 
 # Streamlit Cloud can keep an older copy of toll_model in memory after a redeploy.
 # Reload it when it does not match the version this page was written for.
-if getattr(tm, "MODEL_VERSION", None) != "2026-12-07b":
+if getattr(tm, "MODEL_VERSION", None) != "2026-12-10a":
     tm = importlib.reload(tm)
 
 st.set_page_config(page_title="Bridge Toll Timing", page_icon="🌉", layout="wide")
@@ -330,12 +330,12 @@ with tab2:
     rows = []
     for t in grid:
         a = mk.annual(N_sel, t)
-        rows.append(dict(toll=t, fte_profit=a["profit"] / M, welfare_gain=(a["sw"] - a0["sw"]) / M,
+        rows.append(dict(toll=t, op_profit=a["profit"] / M, welfare_gain=(a["sw"] - a0["sw"]) / M,
                          total_cost_saving=(a0["tc"] - a["tc"]) / M))
     sweep = pd.DataFrame(rows)
     left, right = st.columns(2)
     fa = go.Figure()
-    fa.add_scatter(x=sweep.toll, y=sweep.fte_profit, name="Scenario 1: profit", line=dict(color=COLOR["naive"], width=3))
+    fa.add_scatter(x=sweep.toll, y=sweep.op_profit, name="Scenario 1: profit", line=dict(color=COLOR["naive"], width=3))
     fa.add_scatter(x=sweep.toll, y=sweep.welfare_gain, name="Scenario 2: social welfare gain", line=dict(color=COLOR["blue"], width=3))
     fa.add_scatter(x=sweep.toll, y=sweep.total_cost_saving, name="Scenario 3: total cost saving", line=dict(color=COLOR["sophisticated"], width=3))
     fa.add_vline(x=tau_sel, line_dash="dot", line_color="#888888")
@@ -456,8 +456,8 @@ with tab3:
     **Sources**
     - FDOT, Pensacola Bay Bridge updates and FAQ: <https://fdot.gov/info/PensacolaBay>
     - FDOT Traffic Information (Florida Traffic Online): <https://www.fdot.gov/statistics/trafficdata>
-    - Florida's Turnpike Enterprise, FY2020 Traffic Engineers' Annual Report, Appendix A: <https://floridasturnpike.com/wp-content/uploads/2021/02/05_Appendix-A.pdf>
-    - Florida's Turnpike Enterprise, Panhandle toll rates (Sept 2025): <https://floridasturnpike.com/wp-content/uploads/2025/09/Panhandle-9-2025.pdf>
+    - FDOT Enterprise Toll Operations, FY 2021 Toll Operations Annual Report, Department-operated facilities: <https://floridasturnpike.com/wp-content/uploads/2022/01/04_Department-operated-Facilities.pdf>
+    - FDOT toll rates, effective September 28, 2025: <https://floridasturnpike.com/wp-content/uploads/2025/09/Panhandle-9-2025.pdf>
     """)
 
 # ------------------------------------------------------------------------- tab 4: model
@@ -489,11 +489,11 @@ Garcon Point only when the bridge becomes as costly as the Garcon route.
 *Reference:* Wardrop (1952).
 
 ### 4. The three scenarios (each chooses its own toll every year)
-**Scenario 1, profit maximization** (the toll operator, Florida's Turnpike Enterprise, FTE):
+**Scenario 1, profit maximization** (one toll operator collects the tolls on both bridges):
 
-$$\Pi = \sum \tau\,V_2 \;-\; \big(C_A + C_M + c_4 \sum V_2\big)$$
+$$\Pi = \sum \tau_1 V_1 + \sum \tau\,V_2 \;-\; \big(C_A + C_M + c_4 \sum V_2\big) \;-\; c_{4,1} \sum V_1$$
 
-Toll revenue minus administration cost $C_A$, maintenance cost $C_M$ and the cost of each toll transaction.
+Toll revenue on both bridges minus administration cost $C_A$, maintenance cost $C_M$ and the cost of each toll transaction. Travelers who switch to the tolled bridge still pay the operator.
 
 *References:* Li and Guo (2017); Guo et al. (2018), producer surplus.
 

@@ -5,7 +5,7 @@ Implements the manuscript "When to toll a bridge" (Shuvro, Guo and Ozguven). Equ
 refer to that manuscript; the source paper and equation of each one are given beside it.
 
 Three scenarios (meeting of 9 Nov), each with its own annual objective and toll:
-  Scenario 1  FTE (operator) profit: toll revenue - (C_A + C_M + c4 V) ........ Eq. 9a; Li and Guo (2017) Eqs. 30, 35;
+  Scenario 1  operator profit (both bridges): R1 + R2 - (C_A + C_M + c4 V2) - c4,1 V1 ........ Eq. 9a; Li and Guo (2017) Eqs. 30, 35;
                                                                                   Guo et al. (2018) Appendix F (producer surplus)
   Scenario 2  social welfare = consumer surplus + revenue - toll cost ......... Eq. 9b; Li and Guo (2017) Eq. 36
   Scenario 3  Mayor: minimize total cost TC = user cost (time + vehicle
@@ -84,7 +84,7 @@ def load_data(csv_text: str | None = None) -> pd.DataFrame | None:
     return df.sort_values(["day_type", "hour"]).reset_index(drop=True)[COLUMNS]
 
 
-MODEL_VERSION = "2026-12-07b"   # app.py reloads this module when the version changes
+MODEL_VERSION = "2026-12-10a"   # app.py reloads this module when the version changes
 
 
 @dataclass(frozen=True)
@@ -197,10 +197,10 @@ class Market:
         e = self.equilibrium(N, tau)
         trans = p.c4 * np.sum(D * e["V2"]) if on else 0.0
         fixed = p.fixed if on else 0.0
-        rev = tau * np.sum(D * e["V2"])                                      # Eq. 7
-        profit = rev - trans - fixed                                         # Eq. 9a
+        rev = tau * np.sum(D * e["V2"])                                      # Eq. 7, R2 (new toll)
+        garcon = (p.tau1 - p.c4g) * np.sum(D * e["V1"])                      # R1 net of Bridge 1 transaction cost
+        profit = rev + garcon - trans - fixed                                # Eq. 9a, one operator for both bridges
         cs = np.sum(D * e["q"]) / p.omega                                    # Eq. 6
-        garcon = (p.tau1 - p.c4g) * np.sum(D * e["V1"])
         sw = cs + rev + garcon - trans - fixed                               # Eq. 9b
         f = self.equilibrium_fixed(N, tau)                                   # Eq. 9c
         user = np.sum(D * f["q"] * f["mu"])                                  # time + operating cost + tolls
