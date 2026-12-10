@@ -43,6 +43,10 @@ code { color:#9fd0ff; background:#111111; }
 
 # ------------------------------------------------------------------------- access control
 security.require_password()
+try:
+    geo.CENSUS_KEY = st.secrets.get("CENSUS_API_KEY")
+except Exception:
+    geo.CENSUS_KEY = None
 
 # ------------------------------------------------------------------------- journal-style figures
 # White background, black full frame with inward ticks, Arial, no grid, legend under the plot.
@@ -219,19 +223,28 @@ CENSUS_YEARS = ["ACS 5-year 2020", "2020 Census", "ACS 5-year 2021", "ACS 5-year
 
 
 @st.cache_data(ttl=7 * 86400, show_spinner="Getting tract population from the Census Bureau …", max_entries=50)
+def _census_pop(label, pairs):
+    if label == "2020 Census":
+        return geo.population(2020, "dec", pairs)
+    return geo.population(int(label[-4:]), "acs5", pairs)
+
+
 def census_pop(label, pairs):
+    """Cached on success only, so a temporary failure is retried on the next run."""
     try:
-        if label == "2020 Census":
-            return geo.population(2020, "dec", pairs), None
-        return geo.population(int(label[-4:]), "acs5", pairs), None
+        return _census_pop(label, pairs), None
     except geo.ServiceError as err:
         return None, str(err)
 
 
 @st.cache_data(ttl=7 * 86400, show_spinner="Getting census tract boundaries …", max_entries=50)
+def _census_tracts(box):
+    return geo.tracts_in_box(*box)
+
+
 def census_tracts(box):
     try:
-        return geo.tracts_in_box(*box), None
+        return _census_tracts(box), None
     except geo.ServiceError as err:
         return None, str(err)
 
@@ -284,17 +297,25 @@ sb.title("Inputs")
 sb.caption("Defaults are the calibrated values of the Pensacola Bay case study. Change any value; the model is re-run.")
 
 @st.cache_data(ttl=86400, show_spinner="Searching OpenStreetMap …", max_entries=200)
+def _find_places(q):
+    return geo.search(q)
+
+
 def find_places(q):
     try:
-        return geo.search(q), None
+        return _find_places(q), None
     except geo.ServiceError as err:
         return [], str(err)
 
 
 @st.cache_data(ttl=86400, show_spinner="Finding the driving routes …", max_entries=200)
+def _find_route(points):
+    return geo.route(list(points))
+
+
 def find_route(points):
     try:
-        return geo.route(list(points)), None
+        return _find_route(points), None
     except geo.ServiceError as err:
         return None, str(err)
 

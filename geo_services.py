@@ -49,7 +49,9 @@ def _get(url, params, timeout=25, polite=False):
     try:
         return json.loads(raw.decode("utf-8"))
     except Exception:
-        raise ServiceError(f"{urllib.parse.urlparse(url).netloc} returned an unreadable answer")
+        snippet = " ".join(raw[:300].decode("utf-8", "replace").split())
+        snippet = snippet.replace("<", "‹").replace(">", "›")
+        raise ServiceError(f"{urllib.parse.urlparse(url).netloc} returned an unreadable answer: {snippet[:200]}")
 
 
 # ----------------------------------------------------------------------------------------- search
@@ -127,6 +129,9 @@ def tracts_in_box(west, south, east, north):
     return dict(type="FeatureCollection", features=feats)
 
 
+CENSUS_KEY = None   # set by the app from the secret CENSUS_API_KEY (free key: api.census.gov/data/key_signup.html)
+
+
 def population(year, dataset, state_county_pairs):
     """Tract population for the given (state, county) FIPS pairs. dataset: 'dec' (2020 Census) or 'acs5'."""
     if dataset == "dec":
@@ -138,8 +143,10 @@ def population(year, dataset, state_county_pairs):
         by_state.setdefault(st_, set()).add(co)
     parts = []
     for st_, cos in by_state.items():
-        res = _get(url, [("get", var), ("for", "tract:*"), ("in", f"state:{st_}"),
-                         ("in", f"county:{','.join(sorted(cos))}")], timeout=60)
+        prm = [("get", var), ("for", "tract:*"), ("in", f"state:{st_}"), ("in", f"county:{','.join(sorted(cos))}")]
+        if CENSUS_KEY:
+            prm.append(("key", CENSUS_KEY))
+        res = _get(url, prm, timeout=60)
         df = pd.DataFrame(res[1:], columns=res[0])
         parts.append(pd.Series(pd.to_numeric(df[var], errors="coerce").values,
                                index=(df.state + df.county + df.tract).values))
