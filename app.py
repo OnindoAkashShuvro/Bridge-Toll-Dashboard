@@ -290,11 +290,17 @@ HOURLY = pd.read_csv(cm.DATA / "market_hourly.csv")
 d = cm.base_params()
 ss = st.session_state
 
+# ------------------------------------------------------------------------- top of the page: choose the bridges
+st.title("🌉 Bridge Toll Timing")
+HEAD_CAP = st.empty()
+TOP = st.container(border=True)
+
 # ------------------------------------------------------------------------- sidebar: inputs
 sb = st.sidebar
 security.sign_out_button(sb)
 sb.title("Inputs")
-sb.caption("Defaults are the calibrated values of the Pensacola Bay case study. Change any value; the model is re-run.")
+sb.caption("The bridges are chosen at the top of the page. Defaults are the calibrated values of the Pensacola "
+           "Bay case study. Change any value; the model is re-run.")
 
 @st.cache_data(ttl=86400, show_spinner="Searching OpenStreetMap …", max_entries=200)
 def _find_places(q):
@@ -350,40 +356,50 @@ _pb = HOURLY.pivot(index="hour", columns="day_type", values="pensacola_bay_veh")
 PROFILE_AVG_DAY = (261 * _pb["weekday"].sum() + 104 * _pb["weekend"].sum()) / 365
 SEARCH_GEO = None
 
-with sb.expander("1. Corridor and data", expanded=True):
-    source = st.radio("Corridor", ["Pensacola Bay corridor (calibrated, INRIX 2020)", "Search for a bridge pair",
-                                   "Enter another corridor"],
+with TOP:
+    st.markdown("#### 1. Choose the bridges")
+    source = st.radio("Which bridges?", ["Pensacola Bay corridor (calibrated, INRIX 2020)",
+                                        "🔍 Search any tolled and untolled bridge", "Enter another corridor"],
+                      horizontal=True,
                       help="Search: find a tolled bridge and an untolled bridge by name; routes come from "
                            "OpenStreetMap and daily traffic is entered. Enter: upload hourly counts and type the routes.")
     CUSTOM = not source.startswith("Pensacola")
-    SEARCH = source.startswith("Search")
+    SEARCH = "Search" in source
     if not CUSTOM:
         BR, ALT, BASE = "Pensacola Bay Bridge", "Garcon Point Bridge", "August 2020"
         g_label = st.selectbox("Toll on the Garcon Point Bridge", list(cm.GARCON_TOLLS))
         tau1, tau1_obs = cm.GARCON_TOLLS[g_label], 4.50
         GROUPS, CELLS = G_BASE, C_BASE
     elif SEARCH:
-        st.markdown("**Tolled bridge**")
-        hit1 = place_picker("Search a tolled bridge", "Garcon Point Bridge, Florida", "toll")
-        st.markdown("**Untolled bridge (candidate for a toll)**")
-        hit2 = place_picker("Search an untolled bridge", "Pensacola Bay Bridge, Florida", "free")
+        st.caption("Type the names of two bridges anywhere in the U.S. and pick the right match. The model compares "
+                   "the untolled bridge with the tolled one and finds when, and at what toll, it should be tolled.")
+        ca, cb = st.columns(2)
+        with ca:
+            st.markdown("**Tolled bridge**")
+            hit1 = place_picker("Search a tolled bridge", "Garcon Point Bridge, Florida", "toll")
+        with cb:
+            st.markdown("**Untolled bridge (candidate for a toll)**")
+            hit2 = place_picker("Search an untolled bridge", "Pensacola Bay Bridge, Florida", "free")
         ALT = (hit1 or {}).get("name") or "Tolled bridge"
         BR = (hit2 or {}).get("name") or "Untolled bridge"
         if BR == ALT:
             BR = BR + " (2)"
-        tau1 = st.number_input(f"Toll on {ALT} ($ per crossing)", 0.0, 50.0, 2.30, 0.05)
+        cc = st.columns(4)
+        tau1 = cc[0].number_input(f"Toll on {ALT} ($ per crossing)", 0.0, 50.0, 2.30, 0.05)
         tau1_obs = tau1
-        BASE = str(st.number_input("Year of the traffic counts", 1990, 2100, 2024, 1))
-        st.markdown("**Daily traffic (AADT, both directions)**")
-        aadt1 = st.number_input(f"AADT, {ALT}", 0, 500_000, 6_000, 500,
-                                help="From the state DOT traffic count map. The hourly pattern is assumed to be that "
-                                     "of the Pensacola Bay Bridge.")
-        aadt2 = st.number_input(f"AADT, {BR}", 0, 500_000, 56_000, 500)
+        aadt1 = cc[1].number_input(f"Daily traffic (AADT), {ALT}", 0, 500_000, 6_000, 500,
+                                   help="Both directions, from the state DOT traffic count map. The hourly pattern "
+                                        "is assumed to be that of the Pensacola Bay Bridge.")
+        aadt2 = cc[2].number_input(f"Daily traffic (AADT), {BR}", 0, 500_000, 56_000, 500)
+        BASE = str(cc[3].number_input("Year of the traffic counts", 1990, 2100, 2024, 1))
         st.markdown("**Typical trip between the two sides**")
         st.caption("Search an origin on one side and a destination on the other. The fastest route through each "
-                   "bridge gives the trip lengths and uncongested times below (you can change them).")
-        o_hit = place_picker("Trip origin", "Pensacola, Florida", "orig", bridges=False)
-        d_hit = place_picker("Trip destination", "Gulf Breeze, Florida", "dest", bridges=False)
+                   "bridge gives the trip lengths and uncongested times (you can change them).")
+        co, cd = st.columns(2)
+        with co:
+            o_hit = place_picker("Trip origin", "Pensacola, Florida", "orig", bridges=False)
+        with cd:
+            d_hit = place_picker("Trip destination", "Gulf Breeze, Florida", "dest", bridges=False)
         dL2, dT2, dL1, dT1 = 27.2, 34.0, 63.0, 57.4
         routes = {}
         if hit1 and hit2 and o_hit and d_hit:
@@ -399,15 +415,18 @@ with sb.expander("1. Corridor and data", expanded=True):
             if "toll" in routes:
                 dL1, dT1 = round(routes["toll"]["km"], 1), round(routes["toll"]["minutes"], 1)
         rk = f"{dL2}-{dT2}-{dL1}-{dT1}"
-        L2 = st.number_input(f"Length via {BR} (km)", 0.1, 1000.0, float(dL2), 0.5, key=f"L2_{rk}")
-        T2 = st.number_input(f"Uncongested time via {BR} (min)", 0.5, 1200.0, float(dT2), 0.5, key=f"T2_{rk}")
-        L1 = st.number_input(f"Length via {ALT} (km)", 0.1, 1000.0, float(dL1), 0.5, key=f"L1_{rk}")
-        T1 = st.number_input(f"Uncongested time via {ALT} (min)", 0.5, 1200.0, float(dT1), 0.5, key=f"T1_{rk}")
-        st.markdown("**Assumptions for unknown inputs**")
-        bg_share = st.slider("Share of bridge traffic outside the competing market", 0.0, 0.9, 0.12, 0.01,
-                             help="Traffic on the bridges that does not choose between them (Pensacola Bay: 12%).")
-        spread = st.number_input("Spread of route preferences ($)", 0.0, 50.0, 3.0, 0.5,
-                                 help="Travelers on each route prefer it by amounts spread evenly from $0 to this value.")
+        cl = st.columns(4)
+        L2 = cl[0].number_input(f"Length via {BR} (km)", 0.1, 1000.0, float(dL2), 0.5, key=f"L2_{rk}")
+        T2 = cl[1].number_input(f"Uncongested time via {BR} (min)", 0.5, 1200.0, float(dT2), 0.5, key=f"T2_{rk}")
+        L1 = cl[2].number_input(f"Length via {ALT} (km)", 0.1, 1000.0, float(dL1), 0.5, key=f"L1_{rk}")
+        T1 = cl[3].number_input(f"Uncongested time via {ALT} (min)", 0.5, 1200.0, float(dT1), 0.5, key=f"T1_{rk}")
+        with st.expander("Assumptions for unknown inputs"):
+            bg_share = st.slider("Share of bridge traffic outside the competing market", 0.0, 0.9, 0.12, 0.01,
+                                 help="Traffic on the bridges that does not choose between them (Pensacola Bay: 12%).")
+            spread = st.number_input("Spread of route preferences ($)", 0.0, 50.0, 3.0, 0.5,
+                                     help="Travelers on each route prefer it by amounts spread evenly from $0 to this value.")
+        st.caption("Results for this pair are in the tabs below; the map of both bridges and routes is in the "
+                   "Census tract map tab.")
         hourly = pd.DataFrame([dict(day_type=dt_, hour=h_,
                                     bridge_veh=aadt2 * (1 - bg_share) * _pb.loc[h_, dt_] / PROFILE_AVG_DAY,
                                     alternative_route_veh=aadt1 * (1 - bg_share) * _pb.loc[h_, dt_] / PROFILE_AVG_DAY)
@@ -523,14 +542,26 @@ def best_at(mkey_, data_key, sc_, N_, _mk):
     return _mk.best_toll(sc_, N_, None, step=0.5)[0]
 
 
-st.title("🌉 Bridge Toll Timing")
-st.caption(f"When, and at what level, should {BR} be tolled when {ALT} is already tolled?")
+HEAD_CAP.caption(f"When, and at what level, should {BR} be tolled when {ALT} is already tolled?")
 mkey = cm.market_key(params)
 CV = get_curves(mkey, DATA_KEY, params, GROUPS, CELLS)
 R = get_timing(params, DATA_KEY, mkey, CV, GROUPS, CELLS)
 MK = get_market(mkey, DATA_KEY, params, GROUPS, CELLS)
 MK.p = params
 YEARS = R[1]["years"]
+
+if SEARCH:   # comparison summary inside the box at the top of the page
+    with TOP:
+        st.markdown(f"**Result: {BR} compared with {ALT}** (social welfare maximization)")
+        r2 = R[2]
+        thv = r2["thresholds"]["time_consistent"]
+        dec_ = ("never" if not np.isfinite(thv) else "toll now" if thv <= 1 else f"wait until demand is {thv:.2f}× today's")
+        m = st.columns(5)
+        m[0].metric(f"Trip via {ALT}", f"{L1:.1f} km, {T1:.0f} min")
+        m[1].metric(f"Trip via {BR}", f"{L2:.1f} km, {T2:.0f} min")
+        m[2].metric(f"Optimal toll on {BR}", f"${r2['base']['toll']:.2f}")
+        m[3].metric("Annual gain", money(r2["base"]["gain"]))
+        m[4].metric("Decision", dec_)
 DEM = "Demand level, N"
 
 st.markdown("**Show decision-makers**")
@@ -552,10 +583,10 @@ Pensacola Bay Bridge (US 98, untolled) and the Garcon Point Bridge (SR 281, toll
 3–16 August 2020.
 
 ### How to use it
-1. **Choose the corridor** in the sidebar (section 1). The calibrated Pensacola Bay corridor is the default.
-   Choose *Search for a bridge pair* to compare any tolled bridge with an untolled one by name, or *Enter another
+1. **Choose the bridges** in the box at the top of the page. The calibrated Pensacola Bay corridor is the default.
+   Choose *🔍 Search any tolled and untolled bridge* to compare any tolled bridge with an untolled one by name, or *Enter another
    corridor* to upload hourly counts for another pair of bridges (see below).
-2. **Adjust the inputs** in sections 2–5 of the sidebar. Every input has a default from the case study.
+2. **Adjust the inputs** in sections 2–6 of the sidebar. Every input has a default from the case study.
    Changes to the travel market or toll costs re-compute the optimal tolls (about one minute); changes to
    time preferences, growth and shocks only re-compute the timing (a few seconds).
 3. **Read the results** in the tabs:
@@ -579,7 +610,7 @@ should be decided when corridor demand is 10% above the data period. A threshold
 *never* means that tolling never pays under this objective.
 
 ### Search for a bridge pair (any U.S. corridor)
-In the sidebar choose **Search for a bridge pair**. Type the name of a tolled bridge and of an untolled bridge (add
+In the box at the top of the page choose **🔍 Search any tolled and untolled bridge**. Type the name of a tolled bridge and of an untolled bridge (add
 the city or state if needed) and pick the right match. Enter the toll and each bridge's daily traffic (AADT, from the
 state DOT count map). Search an origin on one side of the water and a destination on the other: the fastest route
 through each bridge sets the trip lengths and uncongested times, which can be changed. The model then finds when
@@ -857,7 +888,7 @@ with tabs[4]:
         G_ = SEARCH_GEO or {}
         h1, h2 = G_.get("toll"), G_.get("free")
         if not (h1 and h2):
-            st.info("Search a tolled and an untolled bridge in the sidebar (section 1).")
+            st.info("Search a tolled and an untolled bridge in the box at the top of the page.")
         else:
             st.markdown(f"**The corridor.** {ALT} (tolled, ${tau1:.2f}) and {BR} (untolled). Lines show the bridges "
                         "as mapped in OpenStreetMap and the fastest route of the typical trip through each bridge.")
