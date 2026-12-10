@@ -392,14 +392,31 @@ with TOP:
                                         "is assumed to be that of the Pensacola Bay Bridge.")
         aadt2 = cc[2].number_input(f"Daily traffic (AADT), {BR}", 0, 500_000, 56_000, 500)
         BASE = str(cc[3].number_input("Year of the traffic counts", 1990, 2100, 2024, 1))
+        DEFAULT_PAIR = ("Garcon Point Bridge, Florida", "Pensacola Bay Bridge, Florida")
+        is_default = (ss.get("q_toll", DEFAULT_PAIR[0]), ss.get("q_free", DEFAULT_PAIR[1])) == DEFAULT_PAIR
+        if not is_default and tau1 == 2.30 and aadt1 == 6_000 and aadt2 == 56_000:
+            st.warning("The toll and daily traffic above are still the Pensacola example values. Enter the toll and "
+                       "the AADT of the bridges you searched (state DOT traffic count map); otherwise the results "
+                       "describe the example traffic, not these bridges.")
         st.markdown("**Typical trip between the two sides**")
-        st.caption("Search an origin on one side and a destination on the other. The fastest route through each "
+        st.caption("Leave both boxes empty to use a trip from one end of the untolled bridge to the other, or "
+                   "search an origin on one side and a destination on the other. The fastest route through each "
                    "bridge gives the trip lengths and uncongested times (you can change them).")
         co, cd = st.columns(2)
         with co:
-            o_hit = place_picker("Trip origin", "Pensacola, Florida", "orig", bridges=False)
+            o_hit = place_picker("Trip origin (optional)", "Pensacola, Florida" if is_default else "", "orig" + ("" if is_default else "_x"), bridges=False)
         with cd:
-            d_hit = place_picker("Trip destination", "Gulf Breeze, Florida", "dest", bridges=False)
+            d_hit = place_picker("Trip destination (optional)", "Gulf Breeze, Florida" if is_default else "", "dest" + ("" if is_default else "_x"), bridges=False)
+        if (o_hit is None or d_hit is None) and hit2:
+            runs_ = geo.line_coords(hit2.get("geometry")) if (hit2.get("geometry") or {}).get("type") in ("LineString", "MultiLineString") else []
+            if runs_:
+                pts_ = [c for r_ in runs_ for c in r_]
+                a_, b_ = max(((p1, p2) for p1 in (pts_[0], pts_[-1]) for p2 in pts_), key=lambda z: geo.haversine_km(z[0], z[1]))
+                o_hit = o_hit or dict(name="End of " + hit2["name"], lon=a_[0], lat=a_[1])
+                d_hit = d_hit or dict(name="Other end of " + hit2["name"], lon=b_[0], lat=b_[1])
+                st.caption(f"Trip used: from one end of {hit2['name']} to the other.")
+            else:
+                st.info("This bridge is mapped as a point; search a trip origin and destination.")
         dL2, dT2, dL1, dT1 = 27.2, 34.0, 63.0, 57.4
         routes = {}
         if hit1 and hit2 and o_hit and d_hit:
