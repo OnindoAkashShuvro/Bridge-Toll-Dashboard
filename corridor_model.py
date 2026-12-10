@@ -159,12 +159,10 @@ def custom_groups(hourly: pd.DataFrame, L1: float, T1: float, L2: float, T2: flo
 
 
 # ================================================================================ full run (cached by the app)
-def web_curve(mk: WebMarket, sc: int, step_done=None) -> pd.DataFrame:
+def web_curve(mk: WebMarket, sc: int) -> pd.DataFrame:
     """bm.benefit_curve with a 50-cent toll grid before the bounded refinement (faster on the web server)."""
     rows = []
-    for j, N in enumerate(mk.p.N_grid):
-        if step_done:
-            step_done(j)
+    for N in mk.p.N_grid:
         t, B, G0 = mk.best_toll(sc, float(N), None, step=0.5)
         a, a0 = mk.annual(float(N), t), mk.annual(float(N), 0.0)
         rows.append(dict(N=float(N), toll=t, B=B, G0=G0, V1=a["V1"], V2=a["V2"], Q=a["Q"], R1=a["R1"], R2=a["R2"],
@@ -181,19 +179,12 @@ def market_key(p: bm.Params) -> tuple:
 
 
 def curves(p: bm.Params, groups: pd.DataFrame, cells: pd.DataFrame, scen=(1, 2, 3), progress=None) -> dict:
-    import time as _time
     mk = WebMarket(p, groups, cells)
     out = {}
-    n, t0 = len(p.N_grid), _time.time()
-    total = n * len(scen)
     for i, sc in enumerate(scen):
-        def step(j, i=i, sc=sc):
-            if progress:
-                done = i * n + j
-                left = (_time.time() - t0) / done * (total - done) if done else None
-                eta = f", about {max(1, round(left)):d} s left" if left is not None else ""
-                progress(done / total, f"Re-solving {SC_NAME[sc].lower()}: demand level {j + 1} of {n}{eta}")
-        out[sc] = web_curve(mk, sc, step)
+        if progress:
+            progress(i / len(scen), f"{SC_NAME[sc]}: optimal toll and annual gain at {len(p.N_grid)} demand levels")
+        out[sc] = web_curve(mk, sc)
     return out
 
 

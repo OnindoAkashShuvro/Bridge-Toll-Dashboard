@@ -60,7 +60,7 @@ def run_case(name, setup, inputs=None, numbers=None):
     st.cache_data.clear()          # each case starts with empty caches, as a fresh visitor would
     t = time.time()
     at = AppTest.from_file(os.path.join(ROOT, "app.py"), default_timeout=900).run()
-    [x for x in at.radio if x.label == "Which bridges?"][0].set_value("Compare another bridge pair").run()
+    [x for x in at.radio if x.label == "Which bridges?"][0].set_value("🔍 Search any tolled and untolled bridge").run()
     for key, val in (inputs or {}).items():
         [w for w in at.text_input if w.key == key][0].set_value(val)
     if inputs:
