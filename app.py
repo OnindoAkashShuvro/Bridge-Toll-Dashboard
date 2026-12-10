@@ -562,6 +562,14 @@ if SEARCH:   # comparison summary inside the box at the top of the page
         m[2].metric(f"Optimal toll on {BR}", f"${r2['base']['toll']:.2f}")
         m[3].metric("Annual gain", money(r2["base"]["gain"]))
         m[4].metric("Decision", dec_)
+        try:
+            rr_ = cm.route_ratios(MK, r2["base"]["toll"])[2]
+            st.caption(f"At this toll, {100 * rr_['moved']:.1f}% of the competing trips on {BR} move to {ALT} and "
+                       f"{100 * (1 - rr_['kept']):.1f}% are not made. When the detour via {ALT} costs much more than "
+                       "the toll, few travelers switch bridges, and the toll is set mainly by congestion and by the "
+                       "trips given up; the profit-maximizing toll still depends on the detour (Toll over time tab).")
+        except Exception:
+            pass
 DEM = "Demand level, N"
 
 st.markdown("**Show decision-makers**")
