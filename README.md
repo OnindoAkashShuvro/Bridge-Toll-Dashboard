@@ -61,7 +61,8 @@ curves); changing the travel market or toll costs re-computes the optimal tolls 
 
 ## Tests
 
-`python verify_model.py` checks the model against the analysis. `python tests/test_search_mode.py` runs the
+`python verify_model.py` checks the model against the analysis. `python tests/test_whole_site.py` runs every corridor mode, tab option and main control (72 checks, including the
+search cases below). `python tests/test_search_mode.py` runs the
 bridge-pair search through 20 awkward cases (services down, bridges stored as points or polygons, no trip found,
 zero traffic, very short or long routes, bridges far apart, census data missing) with stand-ins for the web
 services, and fails if the page raises an error.
