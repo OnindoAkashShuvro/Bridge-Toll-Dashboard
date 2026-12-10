@@ -403,11 +403,6 @@ length and uncongested time via each bridge and the toll on the tolled bridge. T
 are set by assumption and can be changed: the share of bridge traffic outside the competing market (12% in
 Pensacola) and the spread of route preferences ($3 by default). Traffic is assumed to be split equally between the
 two directions. For the census tract map of another corridor, upload a zone map (GeoJSON) and daily trips by zone.
-
-### Limitations
-The results are model results for planning, not forecasts. They rest on two weeks of INRIX data from August 2020,
-a delay slope estimated with a wide confidence interval, and costs transferred from the Garcon Point Bridge.
-The census tract map and growth scenarios are a dashboard feature and are not part of the published analysis.
 """)
 
 # ========================================================================= tab: toll over time
