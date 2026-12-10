@@ -382,7 +382,7 @@ with sb.expander("1. Corridor and data", expanded=True):
         st.markdown("**Typical trip between the two sides**")
         st.caption("Search an origin on one side and a destination on the other. The fastest route through each "
                    "bridge gives the trip lengths and uncongested times below (you can change them).")
-        o_hit = place_picker("Trip origin", "Downtown Pensacola, Florida", "orig", bridges=False)
+        o_hit = place_picker("Trip origin", "Pensacola, Florida", "orig", bridges=False)
         d_hit = place_picker("Trip destination", "Gulf Breeze, Florida", "dest", bridges=False)
         dL2, dT2, dL1, dT1 = 27.2, 34.0, 63.0, 57.4
         routes = {}
@@ -553,7 +553,8 @@ Pensacola Bay Bridge (US 98, untolled) and the Garcon Point Bridge (SR 281, toll
 
 ### How to use it
 1. **Choose the corridor** in the sidebar (section 1). The calibrated Pensacola Bay corridor is the default.
-   Choose *Enter another corridor* to upload hourly counts for another pair of bridges (see below).
+   Choose *Search for a bridge pair* to compare any tolled bridge with an untolled one by name, or *Enter another
+   corridor* to upload hourly counts for another pair of bridges (see below).
 2. **Adjust the inputs** in sections 2–5 of the sidebar. Every input has a default from the case study.
    Changes to the travel market or toll costs re-compute the optimal tolls (about one minute); changes to
    time preferences, growth and shocks only re-compute the timing (a few seconds).
