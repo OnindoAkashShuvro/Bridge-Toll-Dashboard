@@ -30,8 +30,9 @@ be entered from hourly counts.
 2. **Toll over time**: median toll each year under each objective and decision-maker.
 3. **When to toll**: annual gain from tolling, demand thresholds, decision times and the cost of present bias.
 4. **Within-year market**: hourly traffic on both bridges for any demand level and toll.
-5. **Census tract map**: where the effects of the toll fall, by 2020 census tract, and the optimal toll for a
-   growth scenario entered by county or tract (uploads of tract growth or population are accepted). This module is
+5. **Census tract map**: a street map of the corridor with both bridges, and a tract map of where the effects of the
+   toll fall. Tract population tables (Census API or data.census.gov, two years) set each tract's growth to a target
+   year; the equilibrium and the optimal toll are re-solved for that demand. County growth rates are an alternative. This module is
    part of the dashboard only; it is not used in the manuscript or the report.
 6. **Compare runs**, **Data**, **Model**.
 

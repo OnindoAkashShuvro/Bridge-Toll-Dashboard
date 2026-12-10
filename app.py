@@ -131,6 +131,77 @@ def tract_map(geo, ids, z, names, scale, unit, centered=False):
     return fig
 
 
+BRIDGE_PTS = dict(lon=[-87.185644, -87.09083], lat=[30.395983, 30.42139],
+                  name=["Pensacola Bay Bridge", "Garcon Point Bridge"])
+
+
+def street_map(geo, ids, z, names, scale, unit, centered=False):
+    """Census-tract choropleth on an OpenStreetMap street basemap (CARTO tiles)."""
+    v = pd.Series(np.asarray(z, float)).dropna()
+    lo, hi = (float(v.min()), float(v.max())) if len(v) else (0.0, 1.0)
+    if centered:
+        m_ = max(abs(lo), abs(hi), 1e-9); lo, hi = -m_, m_
+    fig = go.Figure(go.Choroplethmap(
+        geojson=geo, locations=list(ids), z=np.asarray(z, float), featureidkey="properties.GEOID",
+        colorscale=scale, zmin=lo, zmax=hi, marker_line_color="#4d4d4d", marker_line_width=0.6, marker_opacity=0.72,
+        colorbar=dict(title=dict(text=unit, font=FONT), tickfont=FONT, thickness=14, len=0.8,
+                      outlinecolor="#000000", outlinewidth=1),
+        customdata=np.asarray(names, object)[:, None],
+        hovertemplate="%{customdata[0]}<br>%{z:,.2f} " + unit + "<extra></extra>"))
+    fig.add_trace(go.Scattermap(lon=BRIDGE_PTS["lon"], lat=BRIDGE_PTS["lat"], mode="markers+text",
+                                text=BRIDGE_PTS["name"], textposition="bottom right",
+                                marker=dict(size=13, color=VERM), textfont=dict(size=13, color="#000000"),
+                                hoverinfo="text", showlegend=False))
+    fig.update_layout(map=dict(style="carto-positron", center=dict(lat=30.60, lon=-87.10), zoom=8.4),
+                      height=680, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#FFFFFF", font=FONT)
+    return fig
+
+
+def corridor_map(garcon_toll):
+    """The two bridges on a street basemap; the bridge decks are drawn by the basemap itself."""
+    fig = go.Figure()
+    for k, (lab, col, pos) in enumerate([("Pensacola Bay Bridge (US 98), no toll", BLUE, "middle left"),
+                                          (f"Garcon Point Bridge (SR 281), toll ${garcon_toll:.2f}", VERM, "middle right")]):
+        fig.add_trace(go.Scattermap(lon=[BRIDGE_PTS["lon"][k]], lat=[BRIDGE_PTS["lat"][k]], mode="markers+text",
+                                    text=[lab], textposition=pos, marker=dict(size=15, color=col),
+                                    textfont=dict(size=14, color="#000000"), hoverinfo="text", showlegend=False))
+    fig.update_layout(map=dict(style="carto-positron", center=dict(lat=30.41, lon=-87.135), zoom=10.6),
+                      height=460, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#FFFFFF", font=FONT)
+    return fig
+
+
+POP_COLS = ["P1_001N", "B01003_001E", "DP05_0001E", "population", "Population", "POP", "pop", "value"]
+
+
+def read_census_pop(upl):
+    """Tract population from a Census API JSON/CSV download, a data.census.gov CSV, or a GEOID,population CSV.
+    Returns a Series indexed by the 11-digit tract GEOID."""
+    raw = upl.getvalue().decode("utf-8-sig")
+    if raw.lstrip().startswith("["):
+        import json as _json
+        rows = _json.loads(raw)
+        df = pd.DataFrame(rows[1:], columns=rows[0])
+    else:
+        df = pd.read_csv(io.StringIO(raw), dtype=str)
+        df.columns = [c.strip().strip('"').lstrip("[") .rstrip("]").strip('"') for c in df.columns]
+    if {"state", "county", "tract"} <= set(df.columns):
+        gid = df.state.str.zfill(2) + df.county.str.zfill(3) + df.tract.str.zfill(6)
+    elif "GEO_ID" in df.columns:          # data.census.gov, e.g. 1400000US12033000100
+        gid = df.GEO_ID.str.extract(r"US(\d{11})$")[0]
+    elif "GEOID" in df.columns:
+        gid = df.GEOID.str.extract(r"(\d{11})$")[0]
+    else:
+        raise ValueError("no tract id column (GEOID, GEO_ID, or state/county/tract)")
+    col = next((c for c in POP_COLS if c in df.columns), None)
+    if col is None:
+        raise ValueError("no population column (" + ", ".join(POP_COLS[:3]) + " or population)")
+    s = pd.Series(pd.to_numeric(df[col], errors="coerce").values, index=gid.values)
+    s = s[s.index.notna() & s.notna() & (s >= 0)]
+    if s.empty:
+        raise ValueError("no tract rows with a population value")
+    return s.groupby(level=0).sum()
+
+
 # ------------------------------------------------------------------------- data
 @st.cache_data(show_spinner=False)
 def builtin():
@@ -306,7 +377,7 @@ Pensacola Bay Bridge (US 98, untolled) and the Garcon Point Bridge (SR 281, toll
    - **When to toll**: the annual gain from tolling, the demand thresholds and when the decision is made.
    - **Within-year market**: hourly traffic on both bridges for any demand level and toll.
    - **Census tract map**: where the travelers affected by the toll live or travel to, and the optimal toll
-     for a growth scenario entered by census tract.
+     on a street map, for population growth taken from census tract files (or county growth rates).
    - **Compare runs**: save results of several input sets and compare them.
    - **Data** and **Model**: the data, the calibration, the equations and the references.
 4. **Download** any table as CSV and any chart as PNG (camera icon above each chart).
@@ -440,40 +511,71 @@ with tabs[3]:
 # ========================================================================= tab: census tract map
 with tabs[4]:
     if not CUSTOM:
-        st.markdown("Each market trip is split equally between the census tracts at its two ends (2020 tracts of "
-                    "Escambia and Santa Rosa counties). Enter a growth scenario by county or by tract to see the "
-                    "optimal toll for that scenario and where its effects fall.")
-        c1, c2, c3, c4 = st.columns(4)
-        sc_m = c1.selectbox("Objective", [2, 1], format_func=lambda s: cm.SC_NAME[s], key="sc_map")
-        gE = c2.number_input("Growth, Escambia tracts (%)", -50.0, 200.0, 0.0, 1.0) / 100
-        gS = c3.number_input("Growth, Santa Rosa tracts (%)", -50.0, 200.0, 0.0, 1.0) / 100
-        gX = c4.number_input("Growth, trip ends outside the two counties (%)", -50.0, 200.0, 0.0, 1.0) / 100
+        st.markdown(
+            "**How this works.** Each market trip is assigned half to the census tract at each of its two ends "
+            "(2020 tracts of Escambia and Santa Rosa counties). Tract population growth scales the trips of the "
+            "tracts that grow, the model re-solves the route-choice equilibrium, and the toll that maximizes the "
+            "chosen objective is found again for that demand. The map shows where the effects of that toll fall.")
+        st.markdown("**The corridor.** Pensacola Bay Bridge (US 98) links downtown Pensacola and Gulf Breeze; Garcon "
+                    "Point Bridge (SR 281) crosses East Bay to the east and is the tolled alternative.")
+        chart(st, corridor_map(tau1), "corridormap")
+        st.caption("Markers at the bridges' published coordinates; roads and bridge decks from the basemap. "
+                   "Basemap © OpenStreetMap contributors, © CARTO.")
         geoids = [f["properties"]["GEOID"] for f in TRACTS["features"]]
-        growth = {gid: (gE if gid.startswith("12033") else gS) for gid in geoids}
-        with st.expander("Growth or population by tract (optional upload)"):
-            st.write("Upload a CSV with GEOID and either growth_pct, or population_base and population_future. "
-                     "Tracts not in the file keep their county growth. A population column (population_base) also "
-                     "enables results per 1,000 residents.")
-            st.download_button("⬇ Tract template (CSV)", csv_bytes(pd.DataFrame({"GEOID": geoids, "growth_pct": 0.0,
-                                                                                "population_base": "", "population_future": ""})),
-                               "tract_growth_template.csv", "text/csv")
-            upt = st.file_uploader("Upload tract growth or population (CSV)", type="csv", key="tract_up")
-        POP = None
-        if upt is not None:
-            try:
-                tg = pd.read_csv(upt, dtype={"GEOID": str})
-                tg["GEOID"] = tg.GEOID.str.zfill(11)
-                if "population_base" in tg and "population_future" in tg and tg.population_future.notna().any():
-                    ok = tg.population_base.astype(float) > 0
-                    for gid, a, b in zip(tg.GEOID[ok], tg.population_base[ok].astype(float), tg.population_future[ok].astype(float)):
-                        growth[gid] = b / a - 1
-                elif "growth_pct" in tg:
-                    for gid, v in zip(tg.GEOID, tg.growth_pct.astype(float)):
-                        growth[gid] = v / 100
-                if "population_base" in tg and pd.to_numeric(tg.population_base, errors="coerce").notna().any():
-                    POP = pd.to_numeric(tg.set_index("GEOID").population_base, errors="coerce")
-            except Exception as err:
-                st.error(f"Could not read the file: {err}")
+        c1, c2 = st.columns([1, 1])
+        sc_m = c1.selectbox("Objective", [2, 1], format_func=lambda s: cm.SC_NAME[s], key="sc_map")
+        src = c2.radio("Population growth from", ["Census tract population files", "County growth rates"],
+                       horizontal=True, key="pop_src")
+        growth, POP, gX = {gid: 0.0 for gid in geoids}, None, 0.0
+        if src.startswith("Census"):
+            st.markdown(
+                "Upload two tract population tables for the two counties (state 12, counties 033 and 113): an "
+                "earlier and a later year. Files from the Census API (JSON or CSV), CSV downloads from "
+                "data.census.gov, or a CSV with `GEOID,population` all work. Examples of API queries: "
+                "`https://api.census.gov/data/2020/dec/pl?get=P1_001N&for=tract:*&in=state:12&in=county:033,113` "
+                "(2020 Census) and "
+                "`https://api.census.gov/data/2023/acs/acs5?get=B01003_001E&for=tract:*&in=state:12&in=county:033,113` "
+                "(ACS 5-year). Both must use 2020 tract boundaries.")
+            u1, u2 = st.columns(2)
+            f_a = u1.file_uploader("Earlier year (base population)", type=["csv", "json"], key="pop_a")
+            f_b = u2.file_uploader("Later year", type=["csv", "json"], key="pop_b")
+            y1, y2, y3, y4 = st.columns(4)
+            yr_a = y1.number_input("Earlier year", 2000, 2100, 2020, 1)
+            yr_b = y2.number_input("Later year", 2000, 2100, 2023, 1)
+            yr_t = y3.number_input("Project demand to year", 2000, 2100, 2030, 1)
+            gX = y4.number_input("Growth, trip ends outside the two counties (%)", -50.0, 200.0, 0.0, 1.0) / 100
+            if f_a is not None:
+                try:
+                    POP = read_census_pop(f_a)
+                    if f_b is not None:
+                        Pb = read_census_pop(f_b)
+                        if yr_b <= yr_a:
+                            st.error("The later year must be after the earlier year.")
+                        else:
+                            # constant annual rate per tract between the two files, carried from the earlier year to the target year
+                            k = (yr_t - yr_a) / (yr_b - yr_a)
+                            both = POP.index.intersection(Pb.index)
+                            ok = [g for g in both if POP[g] > 0 and Pb[g] > 0]
+                            for g in ok:
+                                if g in growth:
+                                    growth[g] = float((Pb[g] / POP[g]) ** k - 1)
+                            miss = [g for g in geoids if g not in ok]
+                            st.caption(f"{len(geoids) - len(miss)} of {len(geoids)} tracts matched. Each tract grows at "
+                                       f"its own {yr_a}–{yr_b} annual rate, carried to {yr_t}. Tracts not matched "
+                                       f"(or with zero population) keep 0% growth: {len(miss)}.")
+                    else:
+                        st.caption("Population loaded. Add the later year to derive growth; growth is 0% until then.")
+                except Exception as err:
+                    st.error(f"Could not read the file: {err}")
+                    POP = None
+            else:
+                st.info("No population files uploaded yet, so demand is at its calibrated level (0% growth).")
+        else:
+            cc = st.columns(3)
+            gE = cc[0].number_input("Growth, Escambia tracts (%)", -50.0, 200.0, 0.0, 1.0) / 100
+            gS = cc[1].number_input("Growth, Santa Rosa tracts (%)", -50.0, 200.0, 0.0, 1.0) / 100
+            gX = cc[2].number_input("Growth, trip ends outside the two counties (%)", -50.0, 200.0, 0.0, 1.0) / 100
+            growth = {gid: (gE if gid.startswith("12033") else gS) for gid in geoids}
         fac = cm.tract_factors(TRACT_SHARE, growth, gX)
         mks = MK.scaled(fac)
         w = MK.qhat
@@ -485,12 +587,13 @@ with tabs[4]:
             t_, B_, _ = _mks.best_toll(sc_, 1.0, None, step=0.5)
             return t_, B_
 
-        fkey = (mkey, sc_m, round(gE, 4), round(gS, 4), round(gX, 4), tuple(sorted((k, round(v, 4)) for k, v in growth.items())))
+        fkey = (mkey, sc_m, round(gX, 4), tuple(sorted((k, round(v, 4)) for k, v in growth.items())))
         tau_opt, B_opt = scen_toll(fkey, sc_m, mks)
         thm = R[sc_m]["thresholds"]
         c = st.columns(4)
         c[0].metric("Demand level N", f"{N_eq:.3f}")
-        c[1].metric("Optimal toll", f"${tau_opt:.2f}")
+        c[1].metric("Optimal toll", f"${tau_opt:.2f}", f"{(tau_opt - R[sc_m]['base']['toll']) + 0.0:+.2f} vs calibrated demand".replace("-0.00", "+0.00"),
+                    delta_color="off")
         c[2].metric("Annual gain", money(B_opt))
         dec = []
         for k in cm.AUTH:
@@ -517,33 +620,27 @@ with tabs[4]:
         tout["growth_pct"] = tout.geoid.map(lambda gid: 100 * growth.get(gid, 0.0))
         if POP is not None:
             tout["pop"] = tout.geoid.map(POP)
+            VARS["Population (earlier year)"] = ("pop", "Greys", "residents")
             tout["toll_per_1000"] = 1000 * tout.toll_paid / tout["pop"]
             tout["dCS_per_1000"] = 1000 * tout.dCS / tout["pop"]
             VARS["Tolls paid per day per 1,000 residents ($)"] = ("toll_per_1000", "Oranges", "$/day")
             VARS["Change in consumer surplus per day per 1,000 residents ($)"] = ("dCS_per_1000", "Reds_r", "$/day")
         cA, cB = st.columns([3, 1])
         var = cA.selectbox("Show on the map", list(VARS))
-        basemap = cB.selectbox("Background", ["Outline map", "Streets (CARTO, needs WebGL)"])
+        basemap = cB.selectbox("Background", ["Street map", "Outline only"])
         col_, scale, unit = VARS[var]
         allg = pd.DataFrame({"geoid": geoids}).merge(tout, on="geoid", how="left")
         names = {f["properties"]["GEOID"]: f"{f['properties']['NAMELSAD']}, {f['properties']['NAMELSADCO']}" for f in TRACTS["features"]}
         allg["name"] = allg.geoid.map(names)
         z = allg[col_]
-        if basemap.startswith("Streets"):
-            fig = go.Figure(go.Choroplethmap(
-                geojson=TRACTS, locations=allg.geoid, z=z, featureidkey="properties.GEOID", colorscale=scale,
-                zmid=0 if col_ == "growth_pct" else None, marker_line_color="#4d4d4d", marker_line_width=0.5,
-                marker_opacity=0.8, colorbar=dict(title=dict(text=unit, font=FONT), tickfont=FONT, thickness=14, len=0.8,
-                                                  outlinecolor="#000000", outlinewidth=1), customdata=allg[["name"]],
-                hovertemplate="%{customdata[0]}<br>%{z:,.2f}<extra></extra>"))
-            fig.update_layout(map=dict(style="carto-positron", center=dict(lat=30.62, lon=-87.10), zoom=8.3),
-                              height=620, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#FFFFFF", font=FONT)
+        if basemap == "Street map":
+            fig = street_map(TRACTS, allg.geoid, z, allg.name.fillna(allg.geoid), scale, unit, centered=(col_ == "growth_pct"))
         else:
             fig = tract_map(TRACTS, allg.geoid, z, allg.name, scale, unit, centered=(col_ == "growth_pct"))
         chart(st, fig, "tractmap")
         st.caption(f"{var} by 2020 census tract, at the optimal toll of ${tau_opt:.2f} ({cm.SC_NAME[sc_m].lower()}). "
                    "Trips with one end outside the two counties are counted at their end inside them. Tracts with few "
-                   "sampled trips have uncertain values." + (" Basemap © OpenStreetMap contributors, © CARTO." if basemap.startswith("Streets") else ""))
+                   "sampled trips have uncertain values." + (" Basemap © OpenStreetMap contributors, © CARTO." if basemap == "Street map" else ""))
         show = allg[["geoid", "name", "growth_pct", "q0", "share_route2", "moved_to_route1", "not_made", "toll_paid", "dCS"]].rename(
             columns={"geoid": "GEOID", "name": "Tract", "growth_pct": "Growth (%)", "q0": "Trips/day (no toll)",
                      "share_route2": f"Share via {BR}", "moved_to_route1": f"Moved to {ALT}/day", "not_made": "Not made/day",
@@ -689,7 +786,10 @@ are also shown. The finite horizon is solved by backward induction with yearly d
 
 **Census tract map (dashboard only).** Each group of trips is divided among the tracts of its trips' ends. A growth
 scenario multiplies each group's potential demand by the mean growth of its ends; background traffic in each hour grows
-with the hour's mean factor. The optimal toll is re-computed for the scaled market.
+with the hour's mean factor. With census population files, each tract grows at its own annual rate between the
+two years, carried to the target year (constant-rate assumption). The equilibrium and the optimal toll are
+re-computed for the scaled market; the timing decision compares the scenario's demand-weighted level with the
+thresholds of the corridor-wide analysis.
 
 **References.** Beckmann et al. (1956); Wardrop (1952); Corless et al. (1996); Li and Guo (2017), *Papers in Regional
 Science* 96(1), 163–190; Guo et al. (2018), *Transportation Research Part B* 118, 172–192; Guo et al. (2023),
