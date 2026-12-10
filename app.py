@@ -16,28 +16,34 @@ if getattr(cm, "MODEL_VERSION", None) != "2026-12-10-web2":
     cm = importlib.reload(cm)
 bm = cm.bm
 
-st.set_page_config(page_title="Bridge Toll Timing", page_icon="🌉", layout="wide")
+st.set_page_config(page_title="Bridge Toll Timing", layout="wide")
 
 # ------------------------------------------------------------------------- page styling (unchanged dark page)
 st.markdown("""
 <style>
-html { font-size: 19px; }
-[data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li, label, [data-testid="stWidgetLabel"] p { font-size: 1.05rem !important; }
-[data-testid="stCaptionContainer"] { font-size: 0.95rem !important; }
-[data-testid="stMetricValue"], [data-testid="stMetricValue"] [data-testid="stMarkdownContainer"] p, [data-testid="stMetricValue"] div { font-size: 1.8rem !important; }
-.stTabs [data-baseweb="tab"] p { font-size: 1.1rem !important; }
-html, body, [data-testid="stAppViewContainer"], [data-testid="stHeader"], .main, .block-container {
-    background-color: #000000 !important; color: #FFFFFF !important; }
-[data-testid="stSidebar"], [data-testid="stSidebar"] > div { background-color: #0b0b0b !important; }
-h1, h2, h3, h4, h5, h6, p, label, span, li, div, .stMarkdown { color: #FFFFFF; }
-[data-testid="stMetricValue"], [data-testid="stMetricLabel"] { color: #FFFFFF !important; }
-[data-testid="stMetric"] { background:#111111; border:1px solid #2a2a2a; border-radius:8px; padding:10px 14px; }
-input, textarea, [data-baseweb="select"] > div { background-color:#141414 !important; color:#FFFFFF !important; font-size:1rem !important; }
-.stTabs [data-baseweb="tab"] { color:#FFFFFF; }
-.stDownloadButton button, .stButton button { background:#141414; color:#FFFFFF; border:1px solid #4FA3FF; }
-.stDownloadButton button:hover, .stButton button:hover { background:#4FA3FF; color:#000000; }
-code { color:#9fd0ff; background:#111111; }
-[data-testid="stPlotlyChart"] { background:#FFFFFF; border-radius:4px; padding:4px; }
+html { font-size: 18px; }
+[data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li, label, [data-testid="stWidgetLabel"] p { font-size: 1rem !important; }
+[data-testid="stCaptionContainer"] { font-size: 0.9rem !important; color: #555B65 !important; }
+h1 { font-weight: 600 !important; letter-spacing: -0.01em; border-bottom: 2px solid #1F2328; padding-bottom: 0.25rem; }
+h4 { font-weight: 600 !important; }
+.block-container { padding-top: 2.2rem; max-width: 1400px; }
+[data-testid="stSidebar"] { border-right: 1px solid #D9DCE1; }
+[data-testid="stMetric"] { background: #FAFBFC; border: 1px solid #D9DCE1; border-radius: 4px; padding: 8px 12px; }
+[data-testid="stMetricLabel"] p { font-size: 0.85rem !important; color: #555B65 !important; white-space: normal !important; }
+[data-testid="stMetricLabel"] > div { overflow: visible !important; }
+[data-testid="stMetricValue"], [data-testid="stMetricValue"] div { font-size: 1.55rem !important; white-space: normal !important;
+    overflow: visible !important; text-overflow: clip !important; line-height: 1.25 !important; }
+.stTabs [data-baseweb="tab"] p { font-size: 1rem !important; }
+.stTabs [data-baseweb="tab-list"] { flex-wrap: wrap; }
+[data-testid="stPlotlyChart"] { border: 1px solid #E3E5E8; border-radius: 4px; }
+@media (max-width: 760px) {
+  html { font-size: 16px; }
+  h1 { font-size: 1.6rem !important; }
+  [data-testid="stMetricValue"], [data-testid="stMetricValue"] div { font-size: 1.2rem !important; }
+  [data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; gap: 0.5rem !important; }
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] { min-width: calc(50% - 0.5rem) !important; flex: 1 1 calc(50% - 0.5rem) !important; }
+  .stTabs [data-baseweb="tab"] { padding: 0 0.4rem !important; }
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -291,8 +297,12 @@ d = cm.base_params()
 ss = st.session_state
 
 # ------------------------------------------------------------------------- top of the page: choose the bridges
-st.title("🌉 Bridge Toll Timing")
+st.title("Bridge Toll Timing")
 HEAD_CAP = st.empty()
+st.markdown("A decision tool for tolling an untolled bridge when a nearby bridge is already tolled. It finds the "
+            "toll that maximizes the chosen objective and the demand level at which tolling should start, under "
+            "uncertain traffic growth. **Step 1:** choose the bridges below. **Step 2:** adjust the inputs in the "
+            "sidebar if needed. **Step 3:** read the results in the tabs.")
 TOP = st.container(border=True)
 
 # ------------------------------------------------------------------------- sidebar: inputs
@@ -351,7 +361,7 @@ def place_picker(label, default, key, bridges=True):
                      label_visibility="collapsed")
     h = hits[k]
     kind_ = "mapped as a line" if (h.get("geometry") or {}).get("type") in ("LineString", "MultiLineString") else "mapped as a point"
-    st.caption(f"📍 {h['label']} — {h['lat']:.4f}, {h['lon']:.4f}" + (f" ({kind_})" if bridges else "")
+    st.caption(f"Match: {h['label']} — {h['lat']:.4f}, {h['lon']:.4f}" + (f" ({kind_})" if bridges else "")
                + (f" · {len(hits)} matches: open the list to choose another" if len(hits) > 1 else ""))
     return h
 
@@ -362,14 +372,14 @@ PROFILE_AVG_DAY = (261 * _pb["weekday"].sum() + 104 * _pb["weekend"].sum()) / 36
 SEARCH_GEO = None
 
 with TOP:
-    st.markdown("#### 1. Choose the bridges")
+    st.markdown("#### Step 1. Choose the bridges")
     source = st.radio("Which bridges?", ["Pensacola Bay corridor (calibrated, INRIX 2020)",
-                                        "🔍 Search any tolled and untolled bridge", "Enter another corridor"],
+                                        "Compare another bridge pair", "Enter another corridor"],
                       horizontal=True,
                       help="Search: find a tolled bridge and an untolled bridge by name; routes come from "
                            "OpenStreetMap and daily traffic is entered. Enter: upload hourly counts and type the routes.")
     CUSTOM = not source.startswith("Pensacola")
-    SEARCH = "Search" in source
+    SEARCH = source.startswith("Compare")
     if not CUSTOM:
         BR, ALT, BASE = "Pensacola Bay Bridge", "Garcon Point Bridge", "August 2020"
         g_label = st.selectbox("Toll on the Garcon Point Bridge", list(cm.GARCON_TOLLS))
@@ -592,13 +602,13 @@ if SEARCH:   # comparison summary inside the box at the top of the page
         st.markdown(f"**Result: {BR} compared with {ALT}** (social welfare maximization)")
         r2 = R[2]
         thv = r2["thresholds"]["time_consistent"]
-        dec_ = ("never" if not np.isfinite(thv) else "toll now" if thv <= 1 else f"wait until demand is {thv:.2f}× today's")
+        dec_ = ("never" if not np.isfinite(thv) else "toll now" if thv <= 1 else f"wait to N = {thv:.2f}")
         m = st.columns(5)
-        m[0].metric(f"Trip via {ALT}", f"{L1:.1f} km, {T1:.0f} min")
-        m[1].metric(f"Trip via {BR}", f"{L2:.1f} km, {T2:.0f} min")
-        m[2].metric(f"Optimal toll on {BR}", f"${r2['base']['toll']:.2f}")
+        m[0].metric("Trip, tolled bridge", f"{L1:.1f} km · {T1:.0f} min", help=f"Fastest route via {ALT}")
+        m[1].metric("Trip, untolled bridge", f"{L2:.1f} km · {T2:.0f} min", help=f"Fastest route via {BR}")
+        m[2].metric("Optimal toll", f"${r2['base']['toll']:.2f}", help=f"Welfare-maximizing toll on {BR} at today's demand")
         m[3].metric("Annual gain", money(r2["base"]["gain"]))
-        m[4].metric("Decision", dec_)
+        m[4].metric("Decision", dec_, help="N is demand relative to today's (N = 1)")
         try:
             rr_ = cm.route_ratios(MK, r2["base"]["toll"])[2]
             st.caption(f"At this toll, {100 * rr_['moved']:.1f}% of the competing trips on {BR} move to {ALT} and "
@@ -629,7 +639,7 @@ Pensacola Bay Bridge (US 98, untolled) and the Garcon Point Bridge (SR 281, toll
 
 ### How to use it
 1. **Choose the bridges** in the box at the top of the page. The calibrated Pensacola Bay corridor is the default.
-   Choose *🔍 Search any tolled and untolled bridge* to compare any tolled bridge with an untolled one by name, or *Enter another
+   Choose *Compare another bridge pair* to compare any tolled bridge with an untolled one by name, or *Enter another
    corridor* to upload hourly counts for another pair of bridges (see below).
 2. **Adjust the inputs** in sections 2–6 of the sidebar. Every input has a default from the case study.
    Changes to the travel market or toll costs re-compute the optimal tolls (about one minute); changes to
@@ -655,7 +665,7 @@ should be decided when corridor demand is 10% above the data period. A threshold
 *never* means that tolling never pays under this objective.
 
 ### Search for a bridge pair (any U.S. corridor)
-In the box at the top of the page choose **🔍 Search any tolled and untolled bridge**. Type the name of a tolled bridge and of an untolled bridge (add
+In the box at the top of the page choose **Compare another bridge pair**. Type the name of a tolled bridge and of an untolled bridge (add
 the city or state if needed) and pick the right match. Enter the toll and each bridge's daily traffic (AADT, from the
 state DOT count map). Search an origin on one side of the water and a destination on the other: the fastest route
 through each bridge sets the trip lengths and uncongested times, which can be changed. The model then finds when
@@ -874,7 +884,7 @@ with tabs[4]:
         thm = R[sc_m]["thresholds"]
         c = st.columns(4)
         c[0].metric("Demand level N", f"{N_eq:.3f}")
-        c[1].metric("Optimal toll", f"${tau_opt:.2f}", f"{(tau_opt - R[sc_m]['base']['toll']) + 0.0:+.2f} vs calibrated demand".replace("-0.00", "+0.00"),
+        c[1].metric("Optimal toll", f"${tau_opt:.2f}", f"{(tau_opt - R[sc_m]['base']['toll']) + 0.0:+.2f} vs today".replace("-0.00", "+0.00"),
                     delta_color="off")
         c[2].metric("Annual gain", money(B_opt))
         dec = []
@@ -887,7 +897,7 @@ with tabs[4]:
             else:
                 yrs_ = np.log(tk / N_eq) / params.eta if params.eta > 0 else np.inf
                 dec.append(f"{cm.AUTH_NAME[k]}: wait until N = {tk:.3f}" + (f" (about {yrs_txt(yrs_)} at the mean growth)" if np.isfinite(yrs_) else ""))
-        c[3].metric("Decision (time-consistent)", "toll now" if dec[0].endswith("toll now") else ("never" if dec[0].endswith("never") else "wait"))
+        c[3].metric("Decision", "toll now" if dec[0].endswith("toll now") else ("never" if dec[0].endswith("never") else "wait"))
         st.caption("Decision by decision-maker: " + "; ".join(dec) + ". The thresholds are those of the "
                    "corridor-wide analysis; the scenario is placed on that scale by its demand-weighted growth.")
         tout = cm.tract_outcomes(mks, tau_opt, TRACT_SHARE)
@@ -1024,7 +1034,7 @@ with tabs[4]:
                     c = st.columns(4)
                     c[0].metric("Tracts", f"{len(gr)}")
                     c[1].metric(f"Demand level N ({yt})", f"{N_s:.3f}")
-                    c[2].metric(f"Optimal toll on {BR}", f"${t_s:.2f}")
+                    c[2].metric("Optimal toll", f"${t_s:.2f}", help=f"On {BR}")
                     c[3].metric("Annual gain", money(B_s))
                     dec = []
                     for k in cm.AUTH:
