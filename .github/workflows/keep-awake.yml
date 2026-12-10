@@ -1,14 +1,17 @@
 name: Keep the dashboard awake
 
 # Streamlit Community Cloud puts an app to sleep after about 12 hours without visitors.
-# This job opens the app in a headless browser every 6 hours (and wakes it if it is asleep).
+# This job opens the app in a headless browser every 2 hours and wakes it if it is asleep.
+# Once a month it also commits a one-line timestamp, because GitHub switches off scheduled
+# workflows in a repository that has had no activity for 60 days.
 on:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 */2 * * *"
+    - cron: "41 7 1 * *"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   visit:
@@ -23,5 +26,13 @@ jobs:
         run: |
           pip install playwright==1.49.1
           python -m playwright install --with-deps chromium
-      - name: Visit the app
-        run: python scripts/keep_awake.py
+      - name: Visit the app (retry once)
+        run: python scripts/keep_awake.py || (sleep 60 && python scripts/keep_awake.py)
+      - name: Monthly activity record
+        if: github.event.schedule == '41 7 1 * *'
+        run: |
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/last-keepalive.txt
+          git config user.name "keep-awake bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add .github/last-keepalive.txt
+          git commit -m "Monthly keep-alive record" && git push || echo "nothing to commit"

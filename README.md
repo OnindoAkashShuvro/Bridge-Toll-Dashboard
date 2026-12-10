@@ -83,9 +83,9 @@ access by named people only, Community Cloud can also make the app private (Sett
 by email.
 
 **Keeping the app awake.** Community Cloud puts an app to sleep after about 12 hours without visitors. The workflow
-`.github/workflows/keep-awake.yml` opens the app in a headless browser every 6 hours and presses the wake-up button
+`.github/workflows/keep-awake.yml` opens the app in a headless browser every 2 hours and presses the wake-up button
 if the app is asleep (`scripts/keep_awake.py`). GitHub pauses scheduled workflows in a repository with no activity
-for 60 days; any commit, or re-enabling the workflow under Actions, restarts it.
+for 60 days, so the workflow also commits a one-line timestamp once a month.
 
 ## Model and solvers
 
