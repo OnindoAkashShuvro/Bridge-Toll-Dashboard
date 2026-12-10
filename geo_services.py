@@ -49,6 +49,10 @@ def _get(url, params, timeout=25, polite=False):
     try:
         return json.loads(raw.decode("utf-8"))
     except Exception:
+        text = raw[:2000].decode("utf-8", "replace")
+        if "Missing Key" in text or "Invalid Key" in text:
+            raise ServiceError("the Census API needs a key: add CENSUS_API_KEY to the app's secrets "
+                               "(free from api.census.gov/data/key_signup.html)")
         snippet = " ".join(raw[:300].decode("utf-8", "replace").split())
         snippet = snippet.replace("<", "‹").replace(">", "›")
         raise ServiceError(f"{urllib.parse.urlparse(url).netloc} returned an unreadable answer: {snippet[:200]}")

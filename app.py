@@ -724,7 +724,7 @@ with tabs[4]:
             Pa, ea = census_pop(la, pairs)
             Pb, eb = census_pop(lb, pairs)
             if ea or eb:
-                st.error(f"Census download failed ({ea or eb}). Use the file upload instead; growth is 0% for now.")
+                st.error(f"Census download failed: {ea or eb}. Until then, use the file upload; growth is 0% for now.")
             elif label_year(lb) <= label_year(la):
                 st.error("Choose a later population table that is after the earlier one.")
             else:
