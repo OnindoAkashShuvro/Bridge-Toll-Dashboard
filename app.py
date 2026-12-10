@@ -348,7 +348,11 @@ def place_picker(label, default, key, bridges=True):
         return None
     k = st.selectbox("Match", range(len(hits)), format_func=lambda n: hits[n]["label"][:110], key=f"m_{key}",
                      label_visibility="collapsed")
-    return hits[k]
+    h = hits[k]
+    kind_ = "mapped as a line" if (h.get("geometry") or {}).get("type") in ("LineString", "MultiLineString") else "mapped as a point"
+    st.caption(f"📍 {h['label']} — {h['lat']:.4f}, {h['lon']:.4f}" + (f" ({kind_})" if bridges else "")
+               + (f" · {len(hits)} matches: open the list to choose another" if len(hits) > 1 else ""))
+    return h
 
 
 # Pensacola Bay Bridge market flow by hour (calibration data): the hourly profile assumed for a searched corridor
@@ -437,6 +441,9 @@ with TOP:
                 dL2, dT2 = round(routes["free"]["km"], 1), round(routes["free"]["minutes"], 1)
             if "toll" in routes:
                 dL1, dT1 = round(routes["toll"]["km"], 1), round(routes["toll"]["minutes"], 1)
+        if not ("free" in routes and "toll" in routes):
+            st.warning("No route has been found yet, so the trip lengths and times below are placeholders (the "
+                       "Pensacola example). Search a trip origin and destination, or type the values for your trip.")
         dL2, dL1 = float(np.clip(dL2, 0.01, 1000.0)), float(np.clip(dL1, 0.01, 1000.0))
         dT2, dT1 = float(np.clip(dT2, 0.05, 1200.0)), float(np.clip(dT1, 0.05, 1200.0))
         rk = f"{dL2}-{dT2}-{dL1}-{dT1}"
