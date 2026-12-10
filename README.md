@@ -20,6 +20,8 @@ be entered from hourly counts.
 | `app.py` | Streamlit dashboard (user guide, results, census tract map) |
 | `corridor_model.py` | Web layer: builds the calibrated market from `data/`, runs the model, census tract outputs |
 | `precompute.py` | Pre-computes the benefit curves of the default inputs (`data/precomputed_curves.json`) |
+| `security.py` | Password gate and upload limits |
+| `scripts/keep_awake.py` | Visits the deployed app so it does not go to sleep |
 | `verify_model.py` | Checks: base-year flows, exact solver against MSA, Scenario 3, thresholds, tract totals |
 | `analysis/` | Code of the numerical results in the manuscript and the UTC report (see `analysis/README.md`) |
 | `data/` | Published inputs of the dashboard (see `data/README.md`); no trip records |
@@ -53,6 +55,26 @@ streamlit run app.py
 
 The dashboard opens at http://localhost:8501. With the default inputs the results appear at once (pre-computed
 curves); changing the travel market or toll costs re-computes the optimal tolls in about a minute.
+
+## Access and availability
+
+**Password.** The dashboard asks for a password when one is stored in the app's secrets (Streamlit Community Cloud:
+app menu > Settings > Secrets; locally `.streamlit/secrets.toml`, which is not committed):
+
+```toml
+APP_PASSWORD = "a-long-passphrase"
+```
+
+Without that secret the dashboard is open. The password is compared in constant time, and the form locks for
+5 minutes after 5 failed attempts in a session. Sessions sign in again after 12 hours. Uploads are limited to 25 MB and
+200,000 rows, tracebacks are hidden from visitors (`client.showErrorDetails = false`), and XSRF protection is on. For
+access by named people only, Community Cloud can also make the app private (Settings > Sharing) and invite viewers
+by email.
+
+**Keeping the app awake.** Community Cloud puts an app to sleep after about 12 hours without visitors. The workflow
+`.github/workflows/keep-awake.yml` opens the app in a headless browser every 6 hours and presses the wake-up button
+if the app is asleep (`scripts/keep_awake.py`). GitHub pauses scheduled workflows in a repository with no activity
+for 60 days; any commit, or re-enabling the workflow under Actions, restarts it.
 
 ## Model and solvers
 

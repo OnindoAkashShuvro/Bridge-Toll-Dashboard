@@ -9,6 +9,16 @@ baseFontSize = 19
 
 [server]
 headless = true
+# reject large uploads before they reach the app (MB)
+maxUploadSize = 25
+maxMessageSize = 200
+enableXsrfProtection = true
+enableCORS = true
+
+[client]
+# visitors see a short message instead of tracebacks with file paths
+showErrorDetails = false
+toolbarMode = "viewer"
 
 [browser]
 gatherUsageStats = false

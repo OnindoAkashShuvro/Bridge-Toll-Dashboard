@@ -8,6 +8,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import corridor_model as cm
+import security
 
 # Streamlit Cloud can keep an older copy of the model module in memory after a redeploy.
 if getattr(cm, "MODEL_VERSION", None) != "2026-12-10-web2":
@@ -38,6 +39,9 @@ code { color:#9fd0ff; background:#111111; }
 [data-testid="stPlotlyChart"] { background:#FFFFFF; border-radius:4px; padding:4px; }
 </style>
 """, unsafe_allow_html=True)
+
+# ------------------------------------------------------------------------- access control
+security.require_password()
 
 # ------------------------------------------------------------------------- journal-style figures
 # White background, black full frame with inward ticks, Arial, no grid, legend under the plot.
@@ -176,13 +180,13 @@ POP_COLS = ["P1_001N", "B01003_001E", "DP05_0001E", "population", "Population", 
 def read_census_pop(upl):
     """Tract population from a Census API JSON/CSV download, a data.census.gov CSV, or a GEOID,population CSV.
     Returns a Series indexed by the 11-digit tract GEOID."""
-    raw = upl.getvalue().decode("utf-8-sig")
+    raw = security.check_upload(upl).getvalue().decode("utf-8-sig")
     if raw.lstrip().startswith("["):
         import json as _json
         rows = _json.loads(raw)
-        df = pd.DataFrame(rows[1:], columns=rows[0])
+        df = security.cap_rows(pd.DataFrame(rows[1:], columns=rows[0]))
     else:
-        df = pd.read_csv(io.StringIO(raw), dtype=str)
+        df = security.cap_rows(pd.read_csv(io.StringIO(raw), dtype=str))
         df.columns = [c.strip().strip('"').lstrip("[") .rstrip("]").strip('"') for c in df.columns]
     if {"state", "county", "tract"} <= set(df.columns):
         gid = df.state.str.zfill(2) + df.county.str.zfill(3) + df.tract.str.zfill(6)
@@ -216,6 +220,7 @@ ss = st.session_state
 
 # ------------------------------------------------------------------------- sidebar: inputs
 sb = st.sidebar
+security.sign_out_button(sb)
 sb.title("Inputs")
 sb.caption("Defaults are the calibrated values of the Pensacola Bay case study. Change any value; the model is re-run.")
 
@@ -241,7 +246,7 @@ with sb.expander("1. Corridor and data", expanded=True):
         hourly = tmpl
         if up is not None:
             try:
-                hourly = pd.read_csv(io.StringIO(up.getvalue().decode("utf-8-sig")))
+                hourly = security.cap_rows(pd.read_csv(io.StringIO(security.check_upload(up).getvalue().decode("utf-8-sig"))))
                 assert {"day_type", "hour", "bridge_veh", "alternative_route_veh"} <= set(hourly.columns)
             except Exception:
                 st.error("The file needs the columns day_type, hour, bridge_veh, alternative_route_veh.")
@@ -652,12 +657,17 @@ with tabs[4]:
                  "the corridor's average traveler on the same route (assumption).")
         gj = st.file_uploader("Zone map (GeoJSON, with an id property)", type=["geojson", "json"], key="zgeo")
         zc = st.file_uploader("Daily trips by zone (CSV: zone_id, route1_trips_per_day, route2_trips_per_day)", type="csv", key="zcsv")
+        Z = None
         if gj is not None and zc is not None:
             import json as _json
-            Z = _json.loads(gj.getvalue().decode("utf-8"))
+            try:
+                Z = _json.loads(security.check_upload(gj).getvalue().decode("utf-8"))
+                zt = security.cap_rows(pd.read_csv(security.check_upload(zc), dtype={"zone_id": str}))
+            except Exception as err:
+                st.error(f"Could not read the files: {err}")
+        if Z is not None:
             props = list(Z["features"][0]["properties"])
             idp = st.selectbox("Property holding the zone id", props)
-            zt = pd.read_csv(zc, dtype={"zone_id": str})
             sc_m = st.selectbox("Objective", [2, 1], format_func=lambda s: cm.SC_NAME[s], key="sc_mapc")
             tau_opt = R[sc_m]["base"]["toll"]
             rr = cm.route_ratios(MK, tau_opt)
