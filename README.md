@@ -20,6 +20,7 @@ be entered from hourly counts.
 | `app.py` | Streamlit dashboard (user guide, results, census tract map) |
 | `corridor_model.py` | Web layer: builds the calibrated market from `data/`, runs the model, census tract outputs |
 | `precompute.py` | Pre-computes the benefit curves of the default inputs (`data/precomputed_curves.json`) |
+| `geo_services.py` | Bridge and place search (OpenStreetMap), routes (OSRM), census tracts and population (Census Bureau) |
 | `security.py` | Password gate and upload limits |
 | `scripts/keep_awake.py` | Visits the deployed app so it does not go to sleep |
 | `verify_model.py` | Checks: base-year flows, exact solver against MSA, Scenario 3, thresholds, tract totals |
@@ -36,7 +37,9 @@ be entered from hourly counts.
    toll fall. Tract population tables (Census API or data.census.gov, two years) set each tract's growth to a target
    year; the equilibrium and the optimal toll are re-solved for that demand. County growth rates are an alternative. This module is
    part of the dashboard only; it is not used in the manuscript or the report.
-6. **Compare runs**, **Data**, **Model**.
+6. **Search for a bridge pair**: find any tolled and untolled bridge in the U.S. by name, enter the toll and daily
+   traffic, and compare them with the same model; tract population around the pair comes from the Census Bureau.
+7. **Compare runs**, **Data**, **Model**.
 
 Figures follow journal style (white background, full frame, inward ticks, black solid / blue dashed / vermilion
 dotted lines) and can be saved as PNG from each chart.

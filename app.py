@@ -8,6 +8,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import corridor_model as cm
+import geo_services as geo
 import security
 
 # Streamlit Cloud can keep an older copy of the model module in memory after a redeploy.
@@ -139,24 +140,31 @@ BRIDGE_PTS = dict(lon=[-87.185644, -87.09083], lat=[30.395983, 30.42139],
                   name=["Pensacola Bay Bridge", "Garcon Point Bridge"])
 
 
-def street_map(geo, ids, z, names, scale, unit, centered=False):
+def street_map(geo_, ids, z, names, scale, unit, centered=False, pts=None, lines=None, center=None, zoom=8.4):
     """Census-tract choropleth on an OpenStreetMap street basemap (CARTO tiles)."""
     v = pd.Series(np.asarray(z, float)).dropna()
     lo, hi = (float(v.min()), float(v.max())) if len(v) else (0.0, 1.0)
     if centered:
         m_ = max(abs(lo), abs(hi), 1e-9); lo, hi = -m_, m_
     fig = go.Figure(go.Choroplethmap(
-        geojson=geo, locations=list(ids), z=np.asarray(z, float), featureidkey="properties.GEOID",
+        geojson=geo_, locations=list(ids), z=np.asarray(z, float), featureidkey="properties.GEOID",
         colorscale=scale, zmin=lo, zmax=hi, marker_line_color="#4d4d4d", marker_line_width=0.6, marker_opacity=0.72,
         colorbar=dict(title=dict(text=unit, font=FONT), tickfont=FONT, thickness=14, len=0.8,
                       outlinecolor="#000000", outlinewidth=1),
         customdata=np.asarray(names, object)[:, None],
         hovertemplate="%{customdata[0]}<br>%{z:,.2f} " + unit + "<extra></extra>"))
-    fig.add_trace(go.Scattermap(lon=BRIDGE_PTS["lon"], lat=BRIDGE_PTS["lat"], mode="markers+text",
-                                text=BRIDGE_PTS["name"], textposition="bottom right",
-                                marker=dict(size=13, color=VERM), textfont=dict(size=13, color="#000000"),
-                                hoverinfo="text", showlegend=False))
-    fig.update_layout(map=dict(style="carto-positron", center=dict(lat=30.60, lon=-87.10), zoom=8.4),
+    for crd, col, nm in (lines or []):
+        crd = np.asarray(crd, float)
+        fig.add_trace(go.Scattermap(lon=crd[:, 0], lat=crd[:, 1], mode="lines", line=dict(width=3, color=col),
+                                    name=nm, hoverinfo="name", showlegend=False))
+    if pts is None:
+        pts = [(lo, la, nm, VERM) for lo, la, nm in zip(BRIDGE_PTS["lon"], BRIDGE_PTS["lat"], BRIDGE_PTS["name"])]
+    for lo, la, nm, col in pts:
+        fig.add_trace(go.Scattermap(lon=[lo], lat=[la], mode="markers+text", text=[nm], textposition="bottom right",
+                                    marker=dict(size=13, color=col), textfont=dict(size=13, color="#000000"),
+                                    hoverinfo="text", showlegend=False))
+    c_ = center or dict(lat=30.60, lon=-87.10)
+    fig.update_layout(map=dict(style="carto-positron", center=c_, zoom=zoom),
                       height=680, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#FFFFFF", font=FONT)
     return fig
 
@@ -206,6 +214,57 @@ def read_census_pop(upl):
     return s.groupby(level=0).sum()
 
 
+CENSUS_YEARS = ["ACS 5-year 2020", "2020 Census", "ACS 5-year 2021", "ACS 5-year 2022", "ACS 5-year 2023",
+                "ACS 5-year 2024"]
+
+
+@st.cache_data(ttl=7 * 86400, show_spinner="Getting tract population from the Census Bureau …", max_entries=50)
+def census_pop(label, pairs):
+    try:
+        if label == "2020 Census":
+            return geo.population(2020, "dec", pairs), None
+        return geo.population(int(label[-4:]), "acs5", pairs), None
+    except geo.ServiceError as err:
+        return None, str(err)
+
+
+@st.cache_data(ttl=7 * 86400, show_spinner="Getting census tract boundaries …", max_entries=50)
+def census_tracts(box):
+    try:
+        return geo.tracts_in_box(*box), None
+    except geo.ServiceError as err:
+        return None, str(err)
+
+
+def label_year(label):
+    return 2020 if label == "2020 Census" else int(label[-4:])
+
+
+def census_growth_inputs(key, default_b="ACS 5-year 2023"):
+    """Year choices for the automatic Census download. Returns the two labels, the target year and outside growth."""
+    y1, y2, y3 = st.columns(3)
+    a = y1.selectbox("Earlier population", CENSUS_YEARS, 0, key=f"ya_{key}")
+    b = y2.selectbox("Later population", CENSUS_YEARS, CENSUS_YEARS.index(default_b), key=f"yb_{key}")
+    t = y3.number_input("Project demand to year", 2000, 2100, 2030, 1, key=f"yt_{key}")
+    st.caption("ACS 5-year estimates are labelled by their last year; both tables use 2020 tract boundaries. "
+               "Each tract keeps its own annual growth rate between the two tables up to the target year "
+               "(constant-rate assumption).")
+    return a, b, t
+
+
+def tract_growth(Pa, Pb, ya, yb, yt, geoids):
+    """Growth factor minus 1 for each tract, from two population tables."""
+    out = {}
+    if Pa is None or Pb is None or yb <= ya:
+        return out
+    k = (yt - ya) / (yb - ya)
+    for g in geoids:
+        a_, b_ = Pa.get(g, np.nan), Pb.get(g, np.nan)
+        if np.isfinite(a_) and np.isfinite(b_) and a_ > 0 and b_ > 0:
+            out[g] = float((b_ / a_) ** k - 1)
+    return out
+
+
 # ------------------------------------------------------------------------- data
 @st.cache_data(show_spinner=False)
 def builtin():
@@ -224,16 +283,116 @@ security.sign_out_button(sb)
 sb.title("Inputs")
 sb.caption("Defaults are the calibrated values of the Pensacola Bay case study. Change any value; the model is re-run.")
 
+@st.cache_data(ttl=86400, show_spinner="Searching OpenStreetMap …", max_entries=200)
+def find_places(q):
+    try:
+        return geo.search(q), None
+    except geo.ServiceError as err:
+        return [], str(err)
+
+
+@st.cache_data(ttl=86400, show_spinner="Finding the driving routes …", max_entries=200)
+def find_route(points):
+    try:
+        return geo.route(list(points)), None
+    except geo.ServiceError as err:
+        return None, str(err)
+
+
+def bridge_point(hit):
+    """A point on the bridge's own line (the middle vertex), so the router passes over the bridge."""
+    runs = geo.line_coords(hit["geometry"]) if hit and hit.get("geometry", {}).get("type") in ("LineString", "MultiLineString") else []
+    if runs:
+        run = max(runs, key=len)
+        return tuple(run[len(run) // 2])
+    return (hit["lon"], hit["lat"])
+
+
+def place_picker(label, default, key, bridges=True):
+    q = st.text_input(label, default, key=f"q_{key}")
+    hits, err = find_places(q) if q.strip() else ([], None)
+    if err:
+        st.warning(f"Search unavailable: {err}.")
+    if bridges:
+        hits = [h for h in hits if h["bridge"]] or hits
+    if not hits:
+        if q.strip() and not err:
+            st.caption("No match. Try adding the city or state.")
+        return None
+    k = st.selectbox("Match", range(len(hits)), format_func=lambda n: hits[n]["label"][:110], key=f"m_{key}",
+                     label_visibility="collapsed")
+    return hits[k]
+
+
+# Pensacola Bay Bridge market flow by hour (calibration data): the hourly profile assumed for a searched corridor
+_pb = HOURLY.pivot(index="hour", columns="day_type", values="pensacola_bay_veh")
+PROFILE_AVG_DAY = (261 * _pb["weekday"].sum() + 104 * _pb["weekend"].sum()) / 365
+SEARCH_GEO = None
+
 with sb.expander("1. Corridor and data", expanded=True):
-    source = st.radio("Corridor", ["Pensacola Bay corridor (calibrated, INRIX 2020)", "Enter another corridor"],
-                      help="Enter another corridor: run the same model with another pair of bridges, using hourly "
-                           "counts and typical routes (see the user guide).")
-    CUSTOM = source.startswith("Enter")
+    source = st.radio("Corridor", ["Pensacola Bay corridor (calibrated, INRIX 2020)", "Search for a bridge pair",
+                                   "Enter another corridor"],
+                      help="Search: find a tolled bridge and an untolled bridge by name; routes come from "
+                           "OpenStreetMap and daily traffic is entered. Enter: upload hourly counts and type the routes.")
+    CUSTOM = not source.startswith("Pensacola")
+    SEARCH = source.startswith("Search")
     if not CUSTOM:
         BR, ALT, BASE = "Pensacola Bay Bridge", "Garcon Point Bridge", "August 2020"
         g_label = st.selectbox("Toll on the Garcon Point Bridge", list(cm.GARCON_TOLLS))
         tau1, tau1_obs = cm.GARCON_TOLLS[g_label], 4.50
         GROUPS, CELLS = G_BASE, C_BASE
+    elif SEARCH:
+        st.markdown("**Tolled bridge**")
+        hit1 = place_picker("Search a tolled bridge", "Garcon Point Bridge, Florida", "toll")
+        st.markdown("**Untolled bridge (candidate for a toll)**")
+        hit2 = place_picker("Search an untolled bridge", "Pensacola Bay Bridge, Florida", "free")
+        ALT = (hit1 or {}).get("name") or "Tolled bridge"
+        BR = (hit2 or {}).get("name") or "Untolled bridge"
+        if BR == ALT:
+            BR = BR + " (2)"
+        tau1 = st.number_input(f"Toll on {ALT} ($ per crossing)", 0.0, 50.0, 2.30, 0.05)
+        tau1_obs = tau1
+        BASE = str(st.number_input("Year of the traffic counts", 1990, 2100, 2024, 1))
+        st.markdown("**Daily traffic (AADT, both directions)**")
+        aadt1 = st.number_input(f"AADT, {ALT}", 0, 500_000, 6_000, 500,
+                                help="From the state DOT traffic count map. The hourly pattern is assumed to be that "
+                                     "of the Pensacola Bay Bridge.")
+        aadt2 = st.number_input(f"AADT, {BR}", 0, 500_000, 56_000, 500)
+        st.markdown("**Typical trip between the two sides**")
+        st.caption("Search an origin on one side and a destination on the other. The fastest route through each "
+                   "bridge gives the trip lengths and uncongested times below (you can change them).")
+        o_hit = place_picker("Trip origin", "Downtown Pensacola, Florida", "orig", bridges=False)
+        d_hit = place_picker("Trip destination", "Gulf Breeze, Florida", "dest", bridges=False)
+        dL2, dT2, dL1, dT1 = 27.2, 34.0, 63.0, 57.4
+        routes = {}
+        if hit1 and hit2 and o_hit and d_hit:
+            o, d_ = (o_hit["lon"], o_hit["lat"]), (d_hit["lon"], d_hit["lat"])
+            for k_, hit in (("toll", hit1), ("free", hit2)):
+                rt, err = find_route((o, bridge_point(hit), d_))
+                if rt:
+                    routes[k_] = rt
+                else:
+                    st.warning(f"Route via {hit['name']}: {err}.")
+            if "free" in routes:
+                dL2, dT2 = round(routes["free"]["km"], 1), round(routes["free"]["minutes"], 1)
+            if "toll" in routes:
+                dL1, dT1 = round(routes["toll"]["km"], 1), round(routes["toll"]["minutes"], 1)
+        rk = f"{dL2}-{dT2}-{dL1}-{dT1}"
+        L2 = st.number_input(f"Length via {BR} (km)", 0.1, 1000.0, float(dL2), 0.5, key=f"L2_{rk}")
+        T2 = st.number_input(f"Uncongested time via {BR} (min)", 0.5, 1200.0, float(dT2), 0.5, key=f"T2_{rk}")
+        L1 = st.number_input(f"Length via {ALT} (km)", 0.1, 1000.0, float(dL1), 0.5, key=f"L1_{rk}")
+        T1 = st.number_input(f"Uncongested time via {ALT} (min)", 0.5, 1200.0, float(dT1), 0.5, key=f"T1_{rk}")
+        st.markdown("**Assumptions for unknown inputs**")
+        bg_share = st.slider("Share of bridge traffic outside the competing market", 0.0, 0.9, 0.12, 0.01,
+                             help="Traffic on the bridges that does not choose between them (Pensacola Bay: 12%).")
+        spread = st.number_input("Spread of route preferences ($)", 0.0, 50.0, 3.0, 0.5,
+                                 help="Travelers on each route prefer it by amounts spread evenly from $0 to this value.")
+        hourly = pd.DataFrame([dict(day_type=dt_, hour=h_,
+                                    bridge_veh=aadt2 * (1 - bg_share) * _pb.loc[h_, dt_] / PROFILE_AVG_DAY,
+                                    alternative_route_veh=aadt1 * (1 - bg_share) * _pb.loc[h_, dt_] / PROFILE_AVG_DAY)
+                               for dt_ in ("weekday", "weekend") for h_ in range(24)])
+        GROUPS, CELLS = cm.custom_groups(hourly, L1, T1, L2, T2, bg_share, spread)
+        SEARCH_GEO = dict(toll=hit1, free=hit2, orig=o_hit, dest=d_hit, routes=routes)
     else:
         BR = st.text_input("Bridge to be tolled", "Bridge 2") or "Bridge 2"
         ALT = st.text_input("Alternative (already tolled) bridge", "Bridge 1") or "Bridge 1"
@@ -382,7 +541,7 @@ Pensacola Bay Bridge (US 98, untolled) and the Garcon Point Bridge (SR 281, toll
    - **When to toll**: the annual gain from tolling, the demand thresholds and when the decision is made.
    - **Within-year market**: hourly traffic on both bridges for any demand level and toll.
    - **Census tract map**: where the travelers affected by the toll live or travel to, and the optimal toll
-     on a street map, for population growth taken from census tract files (or county growth rates).
+     on a street map, with tract population downloaded from the Census Bureau (or uploaded, or county growth).
    - **Compare runs**: save results of several input sets and compare them.
    - **Data** and **Model**: the data, the calibration, the equations and the references.
 4. **Download** any table as CSV and any chart as PNG (camera icon above each chart).
@@ -397,7 +556,17 @@ Demand is measured relative to the data period (**N = 1** in {BASE}). A threshol
 should be decided when corridor demand is 10% above the data period. A threshold of 1 or below means *decide now*;
 *never* means that tolling never pays under this objective.
 
-### Another corridor
+### Search for a bridge pair (any U.S. corridor)
+In the sidebar choose **Search for a bridge pair**. Type the name of a tolled bridge and of an untolled bridge (add
+the city or state if needed) and pick the right match. Enter the toll and each bridge's daily traffic (AADT, from the
+state DOT count map). Search an origin on one side of the water and a destination on the other: the fastest route
+through each bridge sets the trip lengths and uncongested times, which can be changed. The model then finds when
+and at what level the untolled bridge should be tolled. In the **Census tract map** tab, the tracts around the two
+bridges and their population are downloaded from the Census Bureau, demand is grown with that population to the
+chosen year, and the toll is optimized again. Assumptions: the hourly pattern of traffic is that of the Pensacola Bay
+Bridge; corridor demand grows with the population of nearby tracts.
+
+### Another corridor (your own counts)
 Upload hourly traffic between the two sides on each bridge (template in the sidebar), and enter the typical trip
 length and uncongested time via each bridge and the toll on the tolled bridge. Two inputs that are usually unknown
 are set by assumption and can be changed: the share of bridge traffic outside the competing market (12% in
@@ -524,10 +693,25 @@ with tabs[4]:
         geoids = [f["properties"]["GEOID"] for f in TRACTS["features"]]
         c1, c2 = st.columns([1, 1])
         sc_m = c1.selectbox("Objective", [2, 1], format_func=lambda s: cm.SC_NAME[s], key="sc_map")
-        src = c2.radio("Population growth from", ["Census tract population files", "County growth rates"],
-                       horizontal=True, key="pop_src")
+        src = c2.radio("Population growth from", ["Census Bureau (automatic)", "Census tract population files",
+                                                   "County growth rates"], horizontal=True, key="pop_src")
         growth, POP, gX = {gid: 0.0 for gid in geoids}, None, 0.0
-        if src.startswith("Census"):
+        if src.startswith("Census Bureau"):
+            la, lb, yt = census_growth_inputs("pc")
+            gX = st.number_input("Growth, trip ends outside the two counties (%)", -50.0, 200.0, 0.0, 1.0, key="gx_auto") / 100
+            pairs = tuple(sorted({(g[:2], g[2:5]) for g in geoids}))
+            Pa, ea = census_pop(la, pairs)
+            Pb, eb = census_pop(lb, pairs)
+            if ea or eb:
+                st.error(f"Census download failed ({ea or eb}). Use the file upload instead; growth is 0% for now.")
+            elif label_year(lb) <= label_year(la):
+                st.error("Choose a later population table that is after the earlier one.")
+            else:
+                POP = Pa
+                growth.update(tract_growth(Pa, Pb, label_year(la), label_year(lb), yt, geoids))
+                st.caption(f"{sum(g in Pa.index for g in geoids)} of {len(geoids)} tracts found in the Census tables. "
+                           f"Population {Pa.reindex(geoids).sum():,.0f} ({la}) and {Pb.reindex(geoids).sum():,.0f} ({lb}).")
+        elif src.startswith("Census tract"):
             st.markdown(
                 "Upload two tract population tables for the two counties (state 12, counties 033 and 113): an "
                 "earlier and a later year. Files from the Census API (JSON or CSV), CSV downloads from "
@@ -647,6 +831,128 @@ with tabs[4]:
                      "toll_paid": "Tolls paid ($/day)", "dCS": "Δ consumer surplus ($/day)"})
         st.dataframe(show.sort_values("Trips/day (no toll)", ascending=False).round(3), hide_index=True, width="stretch", height=320)
         st.download_button("⬇ Tract results (CSV)", csv_bytes(show), "tract_results.csv", "text/csv")
+    elif SEARCH:
+        G_ = SEARCH_GEO or {}
+        h1, h2 = G_.get("toll"), G_.get("free")
+        if not (h1 and h2):
+            st.info("Search a tolled and an untolled bridge in the sidebar (section 1).")
+        else:
+            st.markdown(f"**The corridor.** {ALT} (tolled, ${tau1:.2f}) and {BR} (untolled). Lines show the bridges "
+                        "as mapped in OpenStreetMap and the fastest route of the typical trip through each bridge.")
+            lines, pts = [], []
+            for k_, hit, col in (("toll", h1, VERM), ("free", h2, BLUE)):
+                for run in geo.line_coords(hit.get("geometry")):
+                    if len(run) > 1:
+                        lines.append((run, col, hit["name"]))
+                rt = G_["routes"].get(k_)
+                if rt:
+                    lines.append((rt["line"], col, f"Route via {hit['name']}: {rt['km']:.1f} km, {rt['minutes']:.0f} min"))
+            pts = [(h1["lon"], h1["lat"], f"{ALT} (toll ${tau1:.2f})", VERM), (h2["lon"], h2["lat"], f"{BR} (no toll)", BLUE)]
+            for k_, nm in (("orig", "Origin"), ("dest", "Destination")):
+                if G_.get(k_):
+                    pts.append((G_[k_]["lon"], G_[k_]["lat"], nm, K))
+            allc = np.array([p_[:2] for p_ in pts] + [c for ln in lines for c in ln[0]], float)
+            west, south = allc.min(0); east, north = allc.max(0)
+            span = max(east - west, north - south, 0.02)
+            ctr = dict(lon=float((west + east) / 2), lat=float((south + north) / 2))
+            zoom_ = float(np.clip(np.log2(360 / span) - 0.8, 4, 13))
+            cfig = go.Figure()
+            for crd, col, nm in lines:
+                crd = np.asarray(crd, float)
+                cfig.add_trace(go.Scattermap(lon=crd[:, 0], lat=crd[:, 1], mode="lines", line=dict(width=4, color=col),
+                                             name=nm, hoverinfo="name", showlegend=False))
+            for lo, la, nm, col in pts:
+                cfig.add_trace(go.Scattermap(lon=[lo], lat=[la], mode="markers+text", text=[nm], textposition="top center",
+                                             marker=dict(size=14, color=col), textfont=dict(size=13, color="#000000"),
+                                             hoverinfo="text", showlegend=False))
+            cfig.update_layout(map=dict(style="carto-positron", center=ctr, zoom=zoom_), height=480,
+                               margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#FFFFFF", font=FONT)
+            chart(st, cfig, "searchmap")
+            st.caption("Bridges and places: OpenStreetMap (Nominatim). Routes: OSRM. "
+                       "Basemap © OpenStreetMap contributors, © CARTO.")
+
+            st.markdown("**Optimal toll from census tract population.** Tracts within the chosen distance of either "
+                        "bridge are taken from the Census Bureau. Corridor demand is assumed to grow with their "
+                        "population (population-weighted mean growth); the toll and the decision are then optimized "
+                        "for that demand.")
+            c1, c2 = st.columns(2)
+            sc_m = c1.selectbox("Objective", [2, 1], format_func=lambda s_: cm.SC_NAME[s_], key="sc_maps")
+            rad = c2.slider("Tracts within (km of either bridge)", 2, 60, 15, 1)
+            la, lb, yt = census_growth_inputs("srch")
+            bpts = [bridge_point(h1), bridge_point(h2)]
+            dlat = rad / 111.0
+            dlon = rad / (111.0 * np.cos(np.radians(np.mean([b_[1] for b_ in bpts]))))
+            box = (round(min(b_[0] for b_ in bpts) - dlon, 4), round(min(b_[1] for b_ in bpts) - dlat, 4),
+                   round(max(b_[0] for b_ in bpts) + dlon, 4), round(max(b_[1] for b_ in bpts) + dlat, 4))
+            TG, err = census_tracts(box)
+            if err:
+                st.error(f"Census tract boundaries could not be loaded ({err}).")
+            else:
+                def _cen(f):
+                    rings = geo.line_coords(f["geometry"])
+                    ring = np.asarray(max(rings, key=len), float)
+                    return ring[:, 0].mean(), ring[:, 1].mean()
+                keep = []
+                for f in TG["features"]:
+                    cx, cy = _cen(f)
+                    if min(geo.haversine_km((cx, cy), b_) for b_ in bpts) <= rad:
+                        keep.append(f)
+                TGk = dict(type="FeatureCollection", features=keep)
+                gids = [f["properties"]["GEOID"] for f in keep]
+                pairs = tuple(sorted({(g[:2], g[2:5]) for g in gids}))
+                Pa, ea = census_pop(la, pairs)
+                Pb, eb = census_pop(lb, pairs)
+                if ea or eb:
+                    st.error(f"Census population could not be loaded ({ea or eb}).")
+                elif label_year(lb) <= label_year(la):
+                    st.error("Choose a later population table that is after the earlier one.")
+                else:
+                    gr = tract_growth(Pa, Pb, label_year(la), label_year(lb), yt, gids)
+                    w_ = pd.Series({g: Pa.get(g, 0.0) for g in gr})
+                    N_s = float((w_ * (1 + pd.Series(gr))).sum() / w_.sum()) if w_.sum() > 0 else 1.0
+
+                    @st.cache_data(show_spinner="Solving the optimal toll …", max_entries=48)
+                    def toll_at(key, sc_, N_):
+                        t_, B_, _ = MK.best_toll(sc_, N_, None, step=0.5)
+                        return t_, B_
+
+                    t_s, B_s = toll_at((mkey, DATA_KEY), sc_m, round(N_s, 4))
+                    thm = R[sc_m]["thresholds"]
+                    c = st.columns(4)
+                    c[0].metric("Tracts", f"{len(gr)}")
+                    c[1].metric(f"Demand level N ({yt})", f"{N_s:.3f}")
+                    c[2].metric(f"Optimal toll on {BR}", f"${t_s:.2f}")
+                    c[3].metric("Annual gain", money(B_s))
+                    dec = []
+                    for k in cm.AUTH:
+                        tk = thm[k]
+                        if not np.isfinite(tk):
+                            dec.append(f"{cm.AUTH_NAME[k]}: never")
+                        elif N_s >= tk:
+                            dec.append(f"{cm.AUTH_NAME[k]}: toll now")
+                        else:
+                            dec.append(f"{cm.AUTH_NAME[k]}: wait until N = {tk:.3f}")
+                    st.caption("Decision by decision-maker: " + "; ".join(dec) + f". N = 1 is the traffic entered for {BASE}.")
+                    tt = pd.DataFrame({"geoid": gids})
+                    tt["name"] = [f["properties"]["NAMELSAD"] for f in keep]
+                    tt["pop_a"] = tt.geoid.map(Pa)
+                    tt["pop_b"] = tt.geoid.map(Pb)
+                    tt["growth_pct"] = tt.geoid.map(lambda g: 100 * gr[g] if g in gr else np.nan)
+                    var = st.selectbox("Show on the map", [f"Growth to {yt} (%)", f"Population ({la})", f"Population ({lb})"])
+                    col_, scl, unit = {f"Growth to {yt} (%)": ("growth_pct", "RdBu", "%"),
+                                       f"Population ({la})": ("pop_a", "Greys", "residents"),
+                                       f"Population ({lb})": ("pop_b", "Greys", "residents")}[var]
+                    fig = street_map(TGk, tt.geoid, tt[col_], tt.name.fillna(tt.geoid), scl, unit,
+                                     centered=(col_ == "growth_pct"),
+                                     pts=[(h1["lon"], h1["lat"], ALT, VERM), (h2["lon"], h2["lat"], BR, BLUE)],
+                                     lines=[ln for ln in lines], center=ctr, zoom=max(zoom_ - 0.6, 4))
+                    chart(st, fig, "searchtracts")
+                    st.caption(f"2020 census tracts within {rad} km of either bridge (TIGERweb); population from the "
+                               f"Census API. Basemap © OpenStreetMap contributors, © CARTO.")
+                    show = tt.rename(columns={"geoid": "GEOID", "name": "Tract", "pop_a": f"Population {la}",
+                                              "pop_b": f"Population {lb}", "growth_pct": f"Growth to {yt} (%)"})
+                    st.dataframe(show.round(2), hide_index=True, width="stretch", height=300)
+                    st.download_button("⬇ Tract table (CSV)", csv_bytes(show), "tracts_corridor.csv", "text/csv")
     else:
         st.write(f"Upload a zone map and daily trips by zone for {BR} and {ALT}. Each zone's travelers respond like "
                  "the corridor's average traveler on the same route (assumption).")
