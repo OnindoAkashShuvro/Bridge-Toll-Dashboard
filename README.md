@@ -59,6 +59,13 @@ streamlit run app.py
 The dashboard opens at http://localhost:8501. With the default inputs the results appear at once (pre-computed
 curves); changing the travel market or toll costs re-computes the optimal tolls in about a minute.
 
+## Tests
+
+`python verify_model.py` checks the model against the analysis. `python tests/test_search_mode.py` runs the
+bridge-pair search through 20 awkward cases (services down, bridges stored as points or polygons, no trip found,
+zero traffic, very short or long routes, bridges far apart, census data missing) with stand-ins for the web
+services, and fails if the page raises an error.
+
 ## Access and availability
 
 **Password.** The dashboard asks for a password when one is stored in the app's secrets (Streamlit Community Cloud:

@@ -328,7 +328,8 @@ def find_route(points):
 
 def bridge_point(hit):
     """A point on the bridge's own line (the middle vertex), so the router passes over the bridge."""
-    runs = geo.line_coords(hit["geometry"]) if hit and hit.get("geometry", {}).get("type") in ("LineString", "MultiLineString") else []
+    geom = (hit or {}).get("geometry") or {}
+    runs = geo.line_coords(geom) if geom.get("type") in ("LineString", "MultiLineString") else []
     if runs:
         run = max(runs, key=len)
         return tuple(run[len(run) // 2])
@@ -459,6 +460,10 @@ with TOP:
                                      help="Travelers on each route prefer it by amounts spread evenly from $0 to this value.")
         st.caption("Results for this pair are in the tabs below; the map of both bridges and routes is in the "
                    "Census tract map tab.")
+        if aadt1 + aadt2 <= 0:
+            st.error("Enter the daily traffic (AADT) of at least one of the two bridges; with no traffic there is "
+                     "nothing to model.")
+            st.stop()
         hourly = pd.DataFrame([dict(day_type=dt_, hour=h_,
                                     bridge_veh=aadt2 * (1 - bg_share) * _pb.loc[h_, dt_] / PROFILE_AVG_DAY,
                                     alternative_route_veh=aadt1 * (1 - bg_share) * _pb.loc[h_, dt_] / PROFILE_AVG_DAY)
@@ -934,7 +939,7 @@ with tabs[4]:
                         "as mapped in OpenStreetMap and the fastest route of the typical trip through each bridge.")
             lines, pts = [], []
             for k_, hit, col in (("toll", h1, VERM), ("free", h2, BLUE)):
-                for run in geo.line_coords(hit.get("geometry")):
+                for run in geo.line_coords(hit.get("geometry") or {}):
                     if len(run) > 1:
                         lines.append((run, col, hit["name"]))
                 rt = G_["routes"].get(k_)
@@ -977,7 +982,12 @@ with tabs[4]:
             dlon = rad / (111.0 * np.cos(np.radians(np.mean([b_[1] for b_ in bpts]))))
             box = (round(min(b_[0] for b_ in bpts) - dlon, 4), round(min(b_[1] for b_ in bpts) - dlat, 4),
                    round(max(b_[0] for b_ in bpts) + dlon, 4), round(max(b_[1] for b_ in bpts) + dlat, 4))
-            TG, err = census_tracts(box)
+            sep_km = geo.haversine_km(bpts[0], bpts[1])
+            if sep_km > 80:
+                TG, err = None, (f"the two bridges are {sep_km:.0f} km apart; the census step is limited to bridges "
+                                 "within 80 km of each other, which is also the range in which they can compete")
+            else:
+                TG, err = census_tracts(box)
             if err:
                 st.error(f"Census tract boundaries could not be loaded ({err}).")
             else:
