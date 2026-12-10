@@ -164,12 +164,12 @@ def street_map(geo, ids, z, names, scale, unit, centered=False):
 def corridor_map(garcon_toll):
     """The two bridges on a street basemap; the bridge decks are drawn by the basemap itself."""
     fig = go.Figure()
-    for k, (lab, col, pos) in enumerate([("Pensacola Bay Bridge (US 98), no toll", BLUE, "middle left"),
-                                          (f"Garcon Point Bridge (SR 281), toll ${garcon_toll:.2f}", VERM, "middle right")]):
+    for k, (lab, col, pos) in enumerate([("Pensacola Bay Bridge<br>(US 98), no toll", BLUE, "top center"),
+                                          (f"Garcon Point Bridge<br>(SR 281), toll ${garcon_toll:.2f}", VERM, "top center")]):
         fig.add_trace(go.Scattermap(lon=[BRIDGE_PTS["lon"][k]], lat=[BRIDGE_PTS["lat"][k]], mode="markers+text",
                                     text=[lab], textposition=pos, marker=dict(size=15, color=col),
                                     textfont=dict(size=14, color="#000000"), hoverinfo="text", showlegend=False))
-    fig.update_layout(map=dict(style="carto-positron", center=dict(lat=30.41, lon=-87.135), zoom=10.6),
+    fig.update_layout(map=dict(style="carto-positron", center=dict(lat=30.41, lon=-87.138), zoom=10.2),
                       height=460, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#FFFFFF", font=FONT)
     return fig
 
