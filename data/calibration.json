@@ -1,0 +1,22 @@
+{
+  "circuity": {
+    "Route 1": 1.1561070827838098,
+    "Route 2": 1.1589359291997008
+  },
+  "time_intercept_min": {
+    "Route 1": 17.894002867917187,
+    "Route 2": 15.737291732843625
+  },
+  "time_slope_min_per_km": {
+    "Route 1": 0.6201766902647418,
+    "Route 2": 0.6984507317474119
+  },
+  "delay_slope_route2_min_per_vph": 0.002394519937411654,
+  "delay_slope_route1_min_per_vph": 0.00033598205383848453,
+  "delay_slope_se_min_per_1000vph": 1.4718722743805777,
+  "groups": 1757,
+  "trips": 8687,
+  "min_group_size": 1,
+  "pooled_groups": 115,
+  "source": "INRIX Trips, 3-16 August 2020, expanded with the project factors"
+}

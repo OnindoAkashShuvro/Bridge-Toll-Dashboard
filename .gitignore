@@ -2,3 +2,8 @@ __pycache__/
 .venv/
 *.pyc
 .streamlit/secrets.toml
+# licensed INRIX trip records and derived intermediate files (not published)
+analysis/data/*
+!analysis/data/README.md
+analysis/out/
+analysis/results.md

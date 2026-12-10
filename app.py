@@ -1,28 +1,29 @@
 """Streamlit dashboard for the bridge toll timing model.  Run:  streamlit run app.py"""
+import importlib
+import io
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-import importlib
+import corridor_model as cm
 
-import toll_model as tm
-
-# Streamlit Cloud can keep an older copy of toll_model in memory after a redeploy.
-# Reload it when it does not match the version this page was written for.
-if getattr(tm, "MODEL_VERSION", None) != "2026-12-10a":
-    tm = importlib.reload(tm)
+# Streamlit Cloud can keep an older copy of the model module in memory after a redeploy.
+if getattr(cm, "MODEL_VERSION", None) != "2026-12-10-web2":
+    cm = importlib.reload(cm)
+bm = cm.bm
 
 st.set_page_config(page_title="Bridge Toll Timing", page_icon="🌉", layout="wide")
 
-# ------------------------------------------------------------------------- black / white styling
+# ------------------------------------------------------------------------- page styling (unchanged dark page)
 st.markdown("""
 <style>
 html { font-size: 19px; }
 [data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li, label, [data-testid="stWidgetLabel"] p { font-size: 1.05rem !important; }
 [data-testid="stCaptionContainer"] { font-size: 0.95rem !important; }
-[data-testid="stMetricValue"], [data-testid="stMetricValue"] [data-testid="stMarkdownContainer"] p, [data-testid="stMetricValue"] div { font-size: 2.0rem !important; }
-.stTabs [data-baseweb="tab"] p { font-size: 1.15rem !important; }
+[data-testid="stMetricValue"], [data-testid="stMetricValue"] [data-testid="stMarkdownContainer"] p, [data-testid="stMetricValue"] div { font-size: 1.8rem !important; }
+.stTabs [data-baseweb="tab"] p { font-size: 1.1rem !important; }
 html, body, [data-testid="stAppViewContainer"], [data-testid="stHeader"], .main, .block-container {
     background-color: #000000 !important; color: #FFFFFF !important; }
 [data-testid="stSidebar"], [data-testid="stSidebar"] > div { background-color: #0b0b0b !important; }
@@ -34,563 +35,664 @@ input, textarea, [data-baseweb="select"] > div { background-color:#141414 !impor
 .stDownloadButton button, .stButton button { background:#141414; color:#FFFFFF; border:1px solid #4FA3FF; }
 .stDownloadButton button:hover, .stButton button:hover { background:#4FA3FF; color:#000000; }
 code { color:#9fd0ff; background:#111111; }
+[data-testid="stPlotlyChart"] { background:#FFFFFF; border-radius:4px; padding:4px; }
 </style>
 """, unsafe_allow_html=True)
 
-PLOT = dict(template="plotly_dark", paper_bgcolor="#000000", plot_bgcolor="#000000",
-            font=dict(color="#FFFFFF", size=16), title_font=dict(size=19),
-            legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(size=14), orientation="h", yanchor="top", y=-0.25, x=0),
-            margin=dict(l=10, r=10, t=60, b=70))
-COLOR = {"time_consistent": "#FFFFFF", "naive": "#FFB347", "sophisticated": "#FF6B8B", "blue": "#4FA3FF", "grey": "#9AA5AD"}
+# ------------------------------------------------------------------------- journal-style figures
+# White background, black full frame with inward ticks, Arial, no grid, legend under the plot.
+# Line styles follow the manuscript: black solid, dark blue dashed, vermilion dotted.
+K, BLUE, VERM, GREY = "#242424", "#0072B2", "#D55E00", "#8C8C8C"
+AUTH_STYLE = {"time_consistent": dict(color=K, dash="solid", symbol="circle-open"),
+              "naive": dict(color=BLUE, dash="dash", symbol="square-open"),
+              "sophisticated": dict(color=VERM, dash="dot", symbol="triangle-up-open")}
+SC_STYLE = {1: dict(color=BLUE, dash="dash"), 2: dict(color=K, dash="solid"), 3: dict(color=VERM, dash="dot")}
+FONT = dict(family="Arial, Helvetica, sans-serif", size=14, color="#000000")
 M = 1e6
 
 
-def styled(fig, title=None, h=420):
-    fig.update_layout(**PLOT, height=h, title=title)
-    fig.update_xaxes(gridcolor="#222222", zerolinecolor="#444444", tickfont=dict(size=14), title_font=dict(size=16))
-    fig.update_yaxes(gridcolor="#222222", zerolinecolor="#444444", tickfont=dict(size=14), title_font=dict(size=16))
+def styled(fig, xtitle, ytitle, h=380, legend=True):
+    fig.update_layout(template="simple_white", paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", font=FONT, height=h,
+                      margin=dict(l=70, r=20, t=15, b=100 if legend else 60), showlegend=legend,
+                      legend=dict(orientation="h", yanchor="top", y=-0.2, xanchor="center", x=0.5,
+                                  font=dict(size=13, color="#000000"), bgcolor="rgba(0,0,0,0)"),
+                      hoverlabel=dict(font=dict(family="Arial", size=13)))
+    ax = dict(showline=True, mirror="ticks", linecolor="#000000", linewidth=1, ticks="inside", ticklen=5,
+              tickcolor="#000000", showgrid=False, zeroline=False, title_font=dict(size=14, color="#000000"),
+              tickfont=dict(size=13, color="#000000"))
+    fig.update_xaxes(title=xtitle, **ax)
+    fig.update_yaxes(title=ytitle, **ax)
     return fig
 
 
-if "chart_reset" not in st.session_state:
-    st.session_state.chart_reset = 0
-
-
 def chart(where, fig, key):
-    zoom = st.session_state.get("allow_zoom", False)
-    if not zoom:
-        fig.update_layout(dragmode=False)
-        fig.update_xaxes(fixedrange=True)
-        fig.update_yaxes(fixedrange=True)
-    cfg = {"displayModeBar": True, "displaylogo": False, "scrollZoom": False, "doubleClick": "reset",
-           "modeBarButtonsToRemove": ["lasso2d", "select2d"] + ([] if zoom else ["zoom2d", "pan2d", "zoomIn2d",
-                                                                                  "zoomOut2d", "autoScale2d"])}
-    where.plotly_chart(fig, width="stretch", config=cfg, key=f"{key}-{st.session_state.chart_reset}")
+    cfg = {"displaylogo": False, "toImageButtonOptions": {"format": "png", "scale": 3},
+           "modeBarButtonsToRemove": ["lasso2d", "select2d"]}
+    where.plotly_chart(fig, width="stretch", config=cfg, key=key)
 
 
 def csv_bytes(df):
     return df.to_csv(index=False).encode("utf-8")
 
 
-def money(v):
-    return "–" if v is None or not np.isfinite(v) else ("−" if v < 0 else "") + f"${abs(v) / M:,.2f}M"
-
-
-def times(v):
-    if v is None or not np.isfinite(v):
-        return "never"
-    return f"now (below {BASE} demand)" if v <= 1 else f"{v:.2f}× {BASE} demand"
-
-
-def short(v):
+def money(v, unit="M"):
     if v is None or not np.isfinite(v):
         return "–"
     s = "−" if v < 0 else ""
-    v = abs(v)
-    return f"{s}${v / 1e9:.2f}B/yr" if v >= 1e9 else f"{s}${v / 1e6:.1f}M/yr"
+    return f"{s}${abs(v) / M:,.2f}M" if unit == "M" else f"{s}${abs(v):,.0f}"
 
 
-DEFAULT_DATA = tm.load_data()
-if DEFAULT_DATA is None:
-    st.error("Hourly demand data not found: data/market_hourly.csv is missing from the app folder.")
-    st.stop()
+def thr(v):
+    if v is None or not np.isfinite(v):
+        return "never"
+    return "≤ 0.25" if v <= 0.2500001 else f"{v:.3f}"
 
 
-def template_csv():
-    t = DEFAULT_DATA.rename(columns={"garcon_point_veh": "alternative_route_veh", "pensacola_bay_veh": "bridge_veh"})
-    return csv_bytes(t[["day_type", "hour", "bridge_veh", "alternative_route_veh"]])
+def yrs_txt(v):
+    if v is None or not np.isfinite(v):
+        return "not within the simulation"
+    return "now" if v == 0 else (f"{12 * v:.0f} months" if v < 2 else f"{v:.1f} years")
 
+
+def tract_map(geo, ids, z, names, scale, unit, centered=False):
+    """Choropleth drawn as filled polygons in longitude-latitude coordinates (no tiles or WebGL needed)."""
+    from plotly.colors import sample_colorscale
+    vals = pd.Series(np.asarray(z, float), index=list(ids))
+    v = vals.dropna()
+    lo, hi = (float(v.min()), float(v.max())) if len(v) else (0.0, 1.0)
+    if centered:
+        m_ = max(abs(lo), abs(hi), 1e-9); lo, hi = -m_, m_
+    span = (hi - lo) or 1.0
+    nm = dict(zip(ids, names))
+    fig = go.Figure()
+    for f in geo["features"]:
+        gid = f["properties"]["GEOID"]
+        val = vals.get(gid, np.nan)
+        col = "#F2F2F2" if not np.isfinite(val) else sample_colorscale(scale, [(val - lo) / span])[0]
+        polys = f["geometry"]["coordinates"] if f["geometry"]["type"] == "MultiPolygon" else [f["geometry"]["coordinates"]]
+        for poly in polys:
+            ring = np.asarray(poly[0])
+            txt = f"{nm.get(gid, gid)}<br>{val:,.2f} {unit}" if np.isfinite(val) else f"{nm.get(gid, gid)}<br>no market trips"
+            fig.add_scatter(x=ring[:, 0], y=ring[:, 1], mode="lines", fill="toself", fillcolor=col,
+                            line=dict(color="#5a5a5a", width=0.5), hoverinfo="text", text=txt, hoveron="fills",
+                            showlegend=False)
+    fig.add_scatter(x=[-87.185644, -87.09083], y=[30.395983, 30.42139], mode="markers+text",
+                    text=["Pensacola Bay Bridge", "Garcon Point Bridge"], textposition=["bottom left", "bottom right"],
+                    marker=dict(symbol="diamond", size=11, color=VERM, line=dict(color="#000000", width=1)),
+                    textfont=dict(family="Arial", size=13, color="#000000"), showlegend=False, hoverinfo="skip")
+    fig.add_scatter(x=[None], y=[None], mode="markers", showlegend=False, hoverinfo="skip",
+                    marker=dict(colorscale=scale, cmin=lo, cmax=hi, color=[lo], showscale=True,
+                                colorbar=dict(title=dict(text=unit, font=FONT), tickfont=FONT, thickness=14, len=0.75,
+                                              outlinecolor="#000000", outlinewidth=1)))
+    fig.update_xaxes(visible=False)
+    fig.update_yaxes(visible=False, scaleanchor="x", scaleratio=1 / np.cos(np.radians(30.6)))
+    fig.update_layout(height=700, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+                      font=FONT, hoverlabel=dict(font=dict(family="Arial", size=13)))
+    return fig
+
+
+# ------------------------------------------------------------------------- data
+@st.cache_data(show_spinner=False)
+def builtin():
+    g, c, t = cm.load_groups()
+    return g, c, t, cm.load_tracts()
+
+
+G_BASE, C_BASE, TRACT_SHARE, TRACTS = builtin()
+HOURLY = pd.read_csv(cm.DATA / "market_hourly.csv")
+d = cm.base_params()
+ss = st.session_state
 
 # ------------------------------------------------------------------------- sidebar: inputs
-d = tm.Params()
-ss = st.session_state
 sb = st.sidebar
 sb.title("Inputs")
-sb.caption("Illustrative values, not calibrated.")
+sb.caption("Defaults are the calibrated values of the Pensacola Bay case study. Change any value; the model is re-run.")
 
-sb.toggle("Allow zoom and pan on charts", value=False, key="allow_zoom")
-if sb.button("↺ Reset all charts to original view"):
-    ss.chart_reset += 1
-
-with sb.expander("Bridge and route data", expanded=False):
-    source = st.radio("Bridge", ["Pensacola Bay Bridge (INRIX 2020)", "Enter values"],
-                      help="Enter values: run the same model with another bridge's traffic, routes and tolls.")
-    CUSTOM = source == "Enter values"
+with sb.expander("1. Corridor and data", expanded=True):
+    source = st.radio("Corridor", ["Pensacola Bay corridor (calibrated, INRIX 2020)", "Enter another corridor"],
+                      help="Enter another corridor: run the same model with another pair of bridges, using hourly "
+                           "counts and typical routes (see the user guide).")
+    CUSTOM = source.startswith("Enter")
     if not CUSTOM:
-        BR, ALT, BASE = "Pensacola Bay Bridge", "Garcon Point", "2020"
-        DATA = DEFAULT_DATA
-        g_label = st.selectbox("Existing Garcon Point toll", list(tm.GARCON_TOLLS))
-        tau1 = tm.GARCON_TOLLS[g_label]
-        L2, T2, L1, T1 = d.L2_km, d.T2_min, d.L1_km, d.T1_min
+        BR, ALT, BASE = "Pensacola Bay Bridge", "Garcon Point Bridge", "August 2020"
+        g_label = st.selectbox("Toll on the Garcon Point Bridge", list(cm.GARCON_TOLLS))
+        tau1, tau1_obs = cm.GARCON_TOLLS[g_label], 4.50
+        GROUPS, CELLS = G_BASE, C_BASE
     else:
-        BR = st.text_input("Name of the bridge to be tolled", "Bridge") or "Bridge"
-        ALT = st.text_input("Name of the alternative route", "Alternative route") or "Alternative route"
+        BR = st.text_input("Bridge to be tolled", "Bridge 2") or "Bridge 2"
+        ALT = st.text_input("Alternative (already tolled) bridge", "Bridge 1") or "Bridge 1"
         BASE = str(st.number_input("Year of the traffic data", 1990, 2100, 2024, 1))
-        st.markdown("**Hourly traffic** (vehicles per hour, 24 weekday and 24 weekend rows)")
-        st.download_button("⬇ Template (CSV)", template_csv(), "hourly_traffic_template.csv", "text/csv")
+        st.markdown("**Hourly traffic between the two sides** (veh/h, 24 weekday and 24 weekend rows)")
+        tmpl = HOURLY.rename(columns={"garcon_point_veh": "alternative_route_veh", "pensacola_bay_veh": "bridge_veh"})
+        st.download_button("⬇ Template (CSV)", csv_bytes(tmpl[["day_type", "hour", "bridge_veh", "alternative_route_veh"]]),
+                           "hourly_traffic_template.csv", "text/csv")
         up = st.file_uploader("Upload hourly traffic (CSV)", type="csv")
-        DATA = DEFAULT_DATA
+        hourly = tmpl
         if up is not None:
             try:
-                DATA = tm.load_data(up.getvalue().decode("utf-8-sig"))
-            except Exception as err:
-                st.error(f"Could not read the file: {err}")
-        if up is None or DATA is DEFAULT_DATA:
-            st.caption("No valid file yet: the Pensacola Bay hourly counts are used until one is uploaded.")
-        st.markdown("**Routes** (typical trip between the two sides)")
-        L2 = st.number_input(f"Trip length via {BR} (km)", 0.1, 500.0, round(d.L2_km, 2), 0.5)
-        T2 = st.number_input(f"Trip time via {BR} (min)", 0.5, 600.0, round(d.T2_min, 1), 0.5)
-        L1 = st.number_input(f"Trip length via {ALT} (km)", 0.1, 500.0, round(d.L1_km, 2), 0.5)
-        T1 = st.number_input(f"Trip time via {ALT} (min)", 0.5, 600.0, round(d.T1_min, 1), 0.5)
-        tau1 = st.number_input(f"Existing toll on {ALT} ($)", 0.0, 50.0, 0.0, 0.25)
+                hourly = pd.read_csv(io.StringIO(up.getvalue().decode("utf-8-sig")))
+                assert {"day_type", "hour", "bridge_veh", "alternative_route_veh"} <= set(hourly.columns)
+            except Exception:
+                st.error("The file needs the columns day_type, hour, bridge_veh, alternative_route_veh.")
+                hourly = tmpl
+        else:
+            st.caption("Until a file is uploaded, the Pensacola Bay hourly counts are used.")
+        st.markdown("**Typical trip between the two sides**")
+        L2 = st.number_input(f"Length via {BR} (km)", 0.1, 500.0, 27.2, 0.5)
+        T2 = st.number_input(f"Uncongested time via {BR} (min)", 0.5, 600.0, 34.0, 0.5)
+        L1 = st.number_input(f"Length via {ALT} (km)", 0.1, 500.0, 63.0, 0.5)
+        T1 = st.number_input(f"Uncongested time via {ALT} (min)", 0.5, 600.0, 57.4, 0.5)
+        tau1 = st.number_input(f"Toll on {ALT} ($)", 0.0, 50.0, 4.50, 0.25)
+        tau1_obs = tau1
+        st.markdown("**Assumptions for unknown inputs**")
+        bg_share = st.slider("Share of bridge traffic outside the competing market", 0.0, 0.9, 0.12, 0.01,
+                             help="Traffic on the bridges that does not choose between them (Pensacola Bay: 12%).")
+        spread = st.number_input("Spread of route preferences ($)", 0.0, 50.0, 3.0, 0.5,
+                                 help="Travelers on each route prefer it by amounts spread evenly from $0 to this value.")
+        GROUPS, CELLS = cm.custom_groups(hourly, L1, T1, L2, T2, bg_share, spread)
 
-with sb.expander("Planning horizon and time preferences", expanded=True):
-    horizon = st.radio("Planning horizon", ["Infinite", "Finite"], horizontal=True,
-                       help="Infinite: the continuous-time model of Guo et al. (2018, 2023). Finite: decisions once a "
-                            "year up to the horizon, solved by backward induction.")
+with sb.expander("2. Planning horizon and time preferences", expanded=True):
+    horizon = st.radio("Planning horizon", ["Infinite", "Finite"], horizontal=True)
     finite = horizon == "Finite"
-    if finite:
-        ss.setdefault("H", 30)
-        ss["H_slider"], ss["H_box"] = ss["H"], ss["H"]
-        st.slider("Horizon (years)", 5, 100, key="H_slider", on_change=lambda: ss.update(H=ss["H_slider"]))
-        st.number_input("or type the horizon (years)", 5, 100, step=1, key="H_box",
-                        on_change=lambda: ss.update(H=int(ss["H_box"])))
+    H = st.slider("Horizon (years)", 5, 60, 30) if finite else 30
     r = st.slider("Interest rate r (%)", 2.0, 11.0, d.r * 100, 0.5) / 100
-    term = st.number_input("Administration term (years)", 1, 20, int(d.term), 1,
-                           help="Finite horizon: each administration lasts exactly this long (4 or 8 years are "
-                                "examples). Infinite horizon: the average time between new decision-makers.")
-    eps = st.slider("Present bias ε (1 = none)", 0.0, 1.0, d.eps, 0.05,
-                    help="Weight an administration gives to benefits after its own term.")
+    Ta = st.number_input("Administration term Tₐ (years)", 1, 20, int(d.Ta), 1)
+    eps = st.slider("Present bias ε (1 = none)", 0.0, 1.0, d.eps, 0.05)
 
-with sb.expander("Travel market", expanded=False):
+with sb.expander("3. Travel market", expanded=False):
     vot_mode = st.radio("Value of time", ["Enter value", "From hourly wage"], horizontal=True)
     if vot_mode == "Enter value":
-        xi = st.number_input("Value of time ($/hour)", 1.0, 200.0, d.xi, 1.0)
+        xi = st.number_input("Value of time ξ ($ per vehicle-hour)", 1.0, 200.0, float(d.xi), 0.5, format="%.2f")
     else:
-        wage = st.number_input("Hourly wage ($/hour)", 1.0, 400.0, 40.0, 1.0)
-        xi = tm.VOT_WAGE_SHARE * wage
-        st.caption(f"Value of time = 48% of the wage = ${xi:.2f}/hour (Nakamura and Kockelman, 2002).")
-    cv = st.number_input("Vehicle operating cost ($/km)", 0.0, 2.0, d.cv, 0.01)
-    omega = st.number_input("Demand sensitivity ω (per $)", 0.005, 0.5, d.omega, 0.005, format="%.3f")
-    delay = st.number_input("Bridge delay in the busiest hour (min)", 0.5, 60.0, d.delay_min, 0.5)
+        wage = st.number_input("Mean hourly wage ($)", 1.0, 400.0, 21.72, 0.5)
+        xi = cm.VOT_WAGE_SHARE * wage * 1.52
+        st.caption(f"ξ = 48% of the wage × 1.52 persons per vehicle = ${xi:.2f}/veh-h.")
+    cv = st.number_input("Vehicle operating cost Cᵥ ($/km)", 0.0, 2.0, float(d.cv), 0.01, format="%.3f")
+    elas = st.number_input("Toll elasticity at the existing toll (absolute value)", 0.01, 2.0, 0.10, 0.01,
+                           help="Sets the demand sensitivity ω = elasticity / existing toll (Hirschman et al., 1995: 0.10).")
+    omega = elas / max(tau1_obs, 0.5)
+    slope2 = st.number_input(f"Delay slope on {BR} (min per 1,000 veh/h)", 0.0, 50.0,
+                             1000 * cm.CAL["delay_slope_route2_min_per_vph"], 0.1, format="%.2f")
+    slope1 = st.number_input(f"Delay slope on {ALT} (min per 1,000 veh/h)", 0.0, 50.0, 1000 * d.slope1, 0.05, format="%.3f")
+    tie = st.selectbox("Travelers whose route is modelled as the dearer one",
+                       ["Keep their route preference (base)", "Leave them indifferent"])
 
-with sb.expander("Toll system costs", expanded=False):
-    Cp = st.number_input("Capital cost Cₚ ($M, once)", 0.0, 500.0, d.Cp_M, 0.5)
-    Cm = st.number_input("Maintenance cost Cₘ ($M per year)", 0.0, 50.0, d.Cm_M, 0.1)
-    Ca = st.number_input("Administration cost Cₐ ($M per year)", 0.0, 50.0, d.Ca_M, 0.1)
-    c4 = st.number_input("Cost per toll transaction ($)", 0.0, 5.0, d.c4, 0.01)
-    Delta = st.number_input("Time to set up the toll (years)", 0.0, 10.0, d.Delta, 1.0)
+with sb.expander("4. Toll-system costs", expanded=False):
+    Cp = st.number_input("Capital cost Cₚ ($M, once)", 0.0, 500.0, d.Cp / M, 0.5)
+    Ca = st.number_input("Administration cost Cₐ ($M per year)", 0.0, 50.0, d.Ca / M, 0.05, format="%.3f")
+    Cm = st.number_input("Maintenance cost Cₘ ($M per year)", 0.0, 50.0, d.Cm / M, 0.05, format="%.3f")
+    c4 = st.number_input("Cost per toll transaction c₄ ($)", 0.0, 5.0, d.c4, 0.01)
+    Delta = st.number_input("Implementation lag Δ (years)", 0.0, 10.0, d.Delta, 1.0)
 
-with sb.expander("Demand growth and shocks", expanded=False):
-    eta = st.number_input("Average growth per year", -0.05, 0.10, d.eta, 0.001, format="%.3f")
-    sigma = st.number_input("Volatility", 0.005, 0.5, d.sigma, 0.005, format="%.3f")
-    lamJ = st.number_input("Shocks per year", 0.0, 2.0, d.lamJ, 0.01)
-    U = st.number_input("Shock size (share of demand lost)", -0.9, 0.0, d.U, 0.01)
+with sb.expander("5. Demand growth and shocks", expanded=False):
+    eta = st.number_input("Drift η (per year)", -0.05, 0.10, float(d.eta), 0.001, format="%.4f")
+    sigma = st.number_input("Volatility σ", 0.0001, 0.5, float(d.sigma), 0.005, format="%.4f")
+    lamJ = st.number_input("Shocks per year λ_J", 0.0, 2.0, float(d.lamJ), 0.01, format="%.4f")
+    U = st.number_input("Shock size U (share of demand lost)", -0.9, 0.0, float(d.U[0][0]), 0.01, format="%.3f")
 
-with sb.expander("Computation", expanded=False):
-    n_paths = st.number_input("Simulated demand paths", 200, 20000, d.n_paths, 200)
+with sb.expander("6. Computation", expanded=False):
+    n_paths = st.number_input("Simulated demand paths", 500, 20000, 5000, 500)
 
-params = tm.Params(xi=xi, cv=cv, omega=omega, delay_min=delay, tau1=tau1, L2_km=L2, T2_min=T2, L1_km=L1, T1_min=T1, Cp_M=Cp, Cm_M=Cm,
-                   Ca_M=Ca, c4=c4, Delta=Delta, eta=eta, sigma=sigma, lamJ=lamJ, U=U, r=r, eps=eps, term=term,
-                   finite=finite, H=int(ss.get("H", 30)), n_paths=int(n_paths))
+params = cm.base_params(xi=xi, cv=cv, omega=omega, tau1=tau1, tau1_obs=tau1_obs, slope2=slope2 / 1000, slope1=slope1 / 1000,
+                        Cp=Cp * M, Ca=Ca * M, Cm=Cm * M, c4=c4, c41=c4, Delta=Delta, eta=eta, sigma=sigma, lamJ=lamJ,
+                        U=((U, 1.0),), r=r, eps=eps, Ta=float(Ta), finite=finite, H=int(H), n_paths=int(n_paths),
+                        tie_rule="mirror" if tie.startswith("Keep") else "zero")
+DATA_KEY = "pensacola" if not CUSTOM else f"custom-{pd.util.hash_pandas_object(GROUPS).sum()}"
 
 
-@st.cache_data(show_spinner=False, max_entries=24)
-def solve(p: tm.Params, data: pd.DataFrame):
-    return tm.run(p, data)
+# ------------------------------------------------------------------------- model runs (cached)
+@st.cache_data(show_spinner=False, max_entries=16)
+def get_curves(mkey, data_key, _p, _groups, _cells):
+    pre = cm.find_precomputed(data_key, mkey)
+    if pre is not None:
+        return pre
+    bar = st.progress(0.0, "Computing the optimal toll and the annual gain of tolling …")
+    out = cm.curves(_p, _groups, _cells, progress=lambda f, m: bar.progress(min(f, 1.0), m))
+    bar.empty()
+    return out
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def get_timing(p, data_key, mkey, _cv, _groups, _cells):
+    return cm.timing(p, _cv, _groups, _cells)
+
+
+@st.cache_resource(show_spinner=False, max_entries=4)
+def get_market(mkey, data_key, _p, _groups, _cells):
+    return cm.WebMarket(_p, _groups, _cells)
+
+
+@st.cache_data(show_spinner="Optimizing the toll …", max_entries=64)
+def best_at(mkey_, data_key, sc_, N_, _mk):
+    return _mk.best_toll(sc_, N_, None, step=0.5)[0]
 
 
 st.title("🌉 Bridge Toll Timing")
-with st.status("Running the model on the server …", expanded=False) as status:
-    R = solve(params, DATA)
-    status.update(label="Model solved", state="complete")
-
+st.caption(f"When, and at what level, should {BR} be tolled when {ALT} is already tolled?")
+mkey = cm.market_key(params)
+CV = get_curves(mkey, DATA_KEY, params, GROUPS, CELLS)
+R = get_timing(params, DATA_KEY, mkey, CV, GROUPS, CELLS)
+MK = get_market(mkey, DATA_KEY, params, GROUPS, CELLS)
+MK.p = params
 YEARS = R[1]["years"]
-DEM = f"Demand (× {'August 2020' if not CUSTOM else BASE + ' data'})"
+DEM = "Demand level, N"
 
 st.markdown("**Show decision-makers**")
 _cb = st.columns([1, 1, 1, 3])
-SHOW = [(k, n) for (k, n), col in zip(tm.AUTHORITIES, _cb)
-        if col.checkbox(n, value=True, key=f"show_{k}")]
-if not SHOW:
-    st.info("Tick at least one decision-maker to see the lines in the charts.")
-tab0, tab1, tab2, tab5, tab3, tab4 = st.tabs(["Toll over time", "When to toll", "Within-year market", "Compare runs", "Data", "Model"])
+SHOW = [k for k, col in zip(cm.AUTH, _cb) if col.checkbox(cm.AUTH_NAME[k], value=True, key=f"show_{k}")]
 
-# ------------------------------------------------------------------------- tab 0: toll over time, three scenarios
-with tab0:
+tabs = st.tabs(["User guide", "Toll over time", "When to toll", "Within-year market", "Census tract map",
+                "Compare runs", "Data", "Model"])
+
+# ========================================================================= tab: user guide
+with tabs[0]:
+    st.markdown(f"""
+### What this dashboard does
+It answers two questions for a bridge that could be tolled while a nearby bridge is already tolled:
+**when** should the toll start, and **at what level**? Traffic grows with random ups and downs and sudden losses
+(for example, a bridge closure after a hurricane), and the agency deciding may be **time-consistent**, **naïve** or
+**sophisticated** about its own present bias. The model and the defaults are those of the case study of the
+Pensacola Bay Bridge (US 98, untolled) and the Garcon Point Bridge (SR 281, tolled), calibrated to INRIX trips of
+3–16 August 2020.
+
+### How to use it
+1. **Choose the corridor** in the sidebar (section 1). The calibrated Pensacola Bay corridor is the default.
+   Choose *Enter another corridor* to upload hourly counts for another pair of bridges (see below).
+2. **Adjust the inputs** in sections 2–5 of the sidebar. Every input has a default from the case study.
+   Changes to the travel market or toll costs re-compute the optimal tolls (about one minute); changes to
+   time preferences, growth and shocks only re-compute the timing (a few seconds).
+3. **Read the results** in the tabs:
+   - **Toll over time**: the median toll each year under each objective and decision-maker.
+   - **When to toll**: the annual gain from tolling, the demand thresholds and when the decision is made.
+   - **Within-year market**: hourly traffic on both bridges for any demand level and toll.
+   - **Census tract map**: where the travelers affected by the toll live or travel to, and the optimal toll
+     for a growth scenario entered by census tract.
+   - **Compare runs**: save results of several input sets and compare them.
+   - **Data** and **Model**: the data, the calibration, the equations and the references.
+4. **Download** any table as CSV and any chart as PNG (camera icon above each chart).
+
+### The three objectives
+- **Scenario 1, profit maximization**: one operator collects the tolls on both bridges.
+- **Scenario 2, social welfare maximization**: travelers' benefit plus toll revenue minus costs.
+- **Scenario 3, total cost minimization**: travelers' and agency costs with the number of trips held fixed.
+
+### How to read the thresholds
+Demand is measured relative to the data period (**N = 1** in {BASE}). A threshold of 1.10 means that tolling
+should be decided when corridor demand is 10% above the data period. A threshold of 1 or below means *decide now*;
+*never* means that tolling never pays under this objective.
+
+### Another corridor
+Upload hourly traffic between the two sides on each bridge (template in the sidebar), and enter the typical trip
+length and uncongested time via each bridge and the toll on the tolled bridge. Two inputs that are usually unknown
+are set by assumption and can be changed: the share of bridge traffic outside the competing market (12% in
+Pensacola) and the spread of route preferences ($3 by default). Traffic is assumed to be split equally between the
+two directions. For the census tract map of another corridor, upload a zone map (GeoJSON) and daily trips by zone.
+
+### Limitations
+The results are model results for planning, not forecasts. They rest on two weeks of INRIX data from August 2020,
+a delay slope estimated with a wide confidence interval, and costs transferred from the Garcon Point Bridge.
+The census tract map and growth scenarios are a dashboard feature and are not part of the published analysis.
+""")
+
+# ========================================================================= tab: toll over time
+with tabs[1]:
     cols = st.columns(3)
     for col, sc in zip(cols, (1, 2, 3)):
         res = R[sc]
         fig = go.Figure()
-        yrs = np.arange(YEARS)
-        for key, name in SHOW:
-            fig.add_scatter(x=yrs, y=np.median(res["tolls"][key], axis=0), name=name, mode="lines",
-                            line=dict(color=COLOR[key], width=3, shape="hv"))
-        fig.update_xaxes(title="Years")
-        fig.update_yaxes(title="Toll ($)", rangemode="tozero")
-        fig = styled(fig, tm.SCENARIOS[sc].replace(": ", ":<br>"), 430)
-        fig.update_layout(margin=dict(l=10, r=10, t=95, b=70))
-        chart(col, fig, f"path{sc}")
-        if not res["ok"]:
-            col.info(res["msg"])
-        else:
-            t = res["table"].set_index("authority")
-            col.caption(f"Best toll at {BASE} demand: ${res['toll_2020']:.2f}. Median start: "
-                        + ", ".join(f"{n.lower()} " + ("now" if v == 0 else (f"after year {YEARS}" if not np.isfinite(v) else f"year {v:.0f}"))
-                                    for n, v in t.median_start.items()) + ".")
-    st.caption(f"Median toll across {params.n_paths:,} simulated demand paths. Once tolling starts, the toll is "
-               f"reset every year to the best toll for that year's demand. "
-               + (f"Finite horizon of {YEARS} years." if finite else f"Infinite horizon; first {YEARS} years shown."))
+        x = np.arange(YEARS)
+        for k in SHOW:
+            stl = AUTH_STYLE[k]
+            fig.add_scatter(x=x, y=res["toll_q"][k][0.5], name=cm.AUTH_NAME[k], mode="lines",
+                            line=dict(color=stl["color"], dash=stl["dash"], width=2.2, shape="hv"))
+        fig.update_yaxes(rangemode="tozero")
+        col.markdown(f"**{cm.SC_NAME[sc]}**")
+        chart(col, styled(fig, "Year", "Median toll ($)", 360), f"path{sc}")
+        col.caption(f"Optimal toll at {BASE} demand: ${res['base']['toll']:.2f}." if sc != 3 else
+                    "With trips held fixed, a toll only adds costs, so it is never introduced.")
+    st.caption(f"Median toll across {params.n_paths:,} simulated demand paths, including the {Delta:g}-year "
+               f"implementation lag. Once introduced, the toll is reset every year to the optimal toll for that year's demand.")
 
-# ------------------------------------------------------------------------- tab 1: timing for one scenario
-with tab1:
-    sc = st.radio("Scenario", [1, 2, 3], format_func=lambda s: tm.SCENARIOS[s], horizontal=True)
+# ========================================================================= tab: when to toll
+with tabs[2]:
+    sc = st.radio("Objective", [1, 2, 3], format_func=lambda s: cm.SC_NAME[s], horizontal=True, index=1)
     res = R[sc]
-    curve, fit, table = res["curve"], res["fit"], res["table"]
+    curve = CV[sc]
+    th = res["thresholds"]
     c = st.columns(4)
-    c[0].metric(f"Best toll, {BASE}", f"${res['toll_2020']:.2f}")
-    c[1].metric(f"Annual gain, {BASE}", short(res["B_2020"]))
-    first = table.set_index("authority").loc["Time-consistent", "trigger"]
-    c[2].metric("Start threshold", "now" if np.isfinite(first) and first <= 1 else ("never" if not np.isfinite(first) else f"{first:.2f}×"))
-    c[3].metric("Curve fit (R²)", f"{fit['r2']:.3f}")
-    if not res["ok"]:
-        st.info(res["msg"])
-    if not finite and np.isfinite(fit["r2"]) and fit["r2"] < 0.98 and res["ok"]:
-        st.warning(f"The smooth benefit curve fits the computed benefits only approximately (R² = {fit['r2']:.3f}); "
-                   "the start thresholds inherit this error.")
-    if sc == 3:
-        st.caption("With trips held fixed, a toll only adds to what travelers pay and to the agency's costs, so it "
-                   "can never lower total cost in this corridor.")
-
+    c[0].metric("Optimal toll (N = 1)", f"${res['base']['toll']:.2f}")
+    c[1].metric("Annual gain (N = 1)", money(res["base"]["gain"]))
+    c[2].metric("Threshold N*", thr(th["time_consistent"]))
+    c[3].metric("Median decision", yrs_txt(res["times"]["time_consistent"]["median"]))
     left, right = st.columns(2)
     fig = go.Figure()
-    xs = np.linspace(0.05, params.N_max, 200)
-    fig.add_scatter(x=xs, y=tm.B_fit(fit["beta"], xs) / M, name="Smooth fit", mode="lines",
-                    line=dict(color=COLOR["blue"], width=3))
+    beta = res["fit"]["beta"]
+    xs = np.linspace(curve.N.min(), curve.N.max(), 200)
+    fig.add_scatter(x=xs, y=bm.B_fit(beta, xs) / M, name="Fitted curve", mode="lines", line=dict(color=BLUE, dash="dash", width=2))
     fig.add_scatter(x=curve.N, y=curve.B / M, name="Computed", mode="markers",
-                    marker=dict(size=9, color="#000000", line=dict(color=COLOR["blue"], width=2)),
-                    customdata=curve.toll, hovertemplate="demand %{x:.2f}×: $%{y:.2f}M, toll $%{customdata:.2f}<extra></extra>")
-    fig.add_hline(y=0, line_color="#666666")
-    fig.add_vline(x=1, line_dash="dash", line_color=COLOR["grey"], annotation_text=BASE, annotation_position="top")
-    for key, name in SHOW:
-        th = table.set_index("authority").loc[name, "trigger"]
-        if np.isfinite(th) and th <= params.N_max:
-            fig.add_vline(x=th, line_color=COLOR[key], line_width=2)
-    fig.update_xaxes(title=DEM)
-    fig.update_yaxes(title="$M per year")
-    chart(left, styled(fig, "Annual benefit of tolling and start thresholds"), "B")
-    left.caption("Vertical lines: start thresholds of the decision-makers ticked above (white: time-consistent, "
-                 "orange: naïve, pink: sophisticated)" + (" in year 0." if finite else "."))
-
+                    marker=dict(symbol="circle-open", size=9, color=K, line=dict(width=1.5)),
+                    customdata=curve.toll, hovertemplate="N = %{x:.2f}: $%{y:.2f}M per year, toll $%{customdata:.2f}<extra></extra>")
+    fig.add_hline(y=0, line_color="#000000", line_width=0.8)
+    for k in SHOW:
+        if np.isfinite(th[k]) and th[k] > 0.26:
+            fig.add_vline(x=th[k], line=dict(color=AUTH_STYLE[k]["color"], dash="dashdot", width=1.5))
+    left.markdown("**Annual gain from tolling**")
+    chart(left, styled(fig, DEM, "Annual gain (M$)"), "B")
+    left.caption("Circles: computed from the hourly equilibrium at the optimal toll. Vertical lines: thresholds of the "
+                 "decision-makers shown (black: time-consistent, blue: naïve, vermilion: sophisticated).")
     fig = go.Figure()
-    yrs = np.arange(0, YEARS + 0.5, 0.5)
-    for key, name in SHOW:
-        s = res["starts"][key]
-        fig.add_scatter(x=yrs, y=[100 * np.mean(s <= y) for y in yrs], name=name, mode="lines",
-                        line=dict(color=COLOR[key], width=3))
-    fig.update_xaxes(title="Years")
-    fig.update_yaxes(title="% of demand paths tolled", range=[0, 100])
-    chart(right, styled(fig, "When does tolling start?"), "T")
-
-    show = pd.DataFrame({
-        "Decision-maker": table.authority,
-        "Start when demand reaches": table.trigger.map(times),
-        "Median start": [("now" if v == 0 else (f"year {v:.1f}" if np.isfinite(v) else f"after year {YEARS}"))
-                         for v in table.median_start],
-        f"Started within {YEARS} years": table.started_share.map(lambda v: f"{100 * v:.0f}%"),
-        f"Value at {BASE} demand": table.value.map(money),
-        "Cost of present bias": [money(v) if a != "Time-consistent" else "–" for v, a in zip(table.cost_of_bias, table.authority)],
-    })
-    show = show[show["Decision-maker"].isin([n for _, n in SHOW])]
-    st.subheader("Results by decision-maker")
-    st.dataframe(show, hide_index=True, width="stretch")
-    st.caption("Value: expected present value of tolling under the unbiased discount rate. Cost of present bias: value "
-               "lost compared with the time-consistent authority."
-               + (" Finite horizon: thresholds shown are those of year 0." if finite else ""))
-    c1, c2 = st.columns(2)
-    c1.download_button("⬇ Results (CSV)", csv_bytes(table), f"results_scenario{sc}.csv", "text/csv")
-    c2.download_button("⬇ Benefit curve and best tolls (CSV)", csv_bytes(curve), f"benefit_curve_scenario{sc}.csv", "text/csv")
-
-# ------------------------------------------------------------------------- tab 2: one demand level
-with tab2:
-    mk = tm.Market(params, DATA)
-    c1, c2, c3 = st.columns(3)
-    sc2 = c1.selectbox("Scenario", [1, 2, 3], format_func=lambda s: tm.SCENARIOS[s], key="sc2")
-    N_sel = c2.slider(DEM, 0.5, float(params.N_max), 1.0, 0.1)
-    tau_best, _ = mk.best_toll(sc2, N_sel)
-    tau_sel = c3.number_input(f"Toll on {BR} ($)", 0.0, 40.0, round(tau_best, 2), 0.25)
-    a0, a1 = mk.annual(N_sel, 0.0), mk.annual(N_sel, tau_sel)
-    c = st.columns(4)
-    c[0].metric("Best toll here", f"${tau_best:.2f}")
-    c[1].metric("Profit", short(a1["profit"]))
-    c[2].metric("Welfare gain", short(a1["sw"] - a0["sw"]))
-    c[3].metric("Change in total cost", short(a1["tc"] - a0["tc"]))
-
-    grid = np.linspace(0.0, max(10.0, 1.5 * tau_best), 61)
+    xs = np.linspace(0, YEARS, 241)
+    for k in SHOW:
+        s = np.asarray(res["starts"][k])
+        stl = AUTH_STYLE[k]
+        fig.add_scatter(x=xs, y=[np.mean(s <= x) for x in xs], name=cm.AUTH_NAME[k], mode="lines",
+                        line=dict(color=stl["color"], dash=stl["dash"], width=2.2, shape="hv"))
+    fig.update_yaxes(range=[0, 1.05])
+    right.markdown("**When is the toll decided?**")
+    chart(right, styled(fig, "Years", "Cumulative probability"), "T")
+    right.caption(f"Share of {params.n_paths:,} simulated demand paths on which the decision to toll has been taken.")
     rows = []
-    for t in grid:
-        a = mk.annual(N_sel, t)
-        rows.append(dict(toll=t, op_profit=a["profit"] / M, welfare_gain=(a["sw"] - a0["sw"]) / M,
-                         total_cost_saving=(a0["tc"] - a["tc"]) / M))
-    sweep = pd.DataFrame(rows)
+    for k in cm.AUTH:
+        t_ = res["times"][k]
+        rows.append({"Decision-maker": cm.AUTH_NAME[k], "Threshold": thr(th[k]),
+                     "Closed-form threshold": thr(res["closed_form"].get("thresholds", {}).get(k, np.nan)) if not finite else "–",
+                     "Median decision": yrs_txt(t_["median"]), "Decided within 10 years": f"{100 * t_['P(<= 10 yr)']:.0f}%",
+                     "Cost of present bias": "–" if k == "time_consistent" else money(res["L"].get(k, np.nan))})
+    st.markdown("**Results by decision-maker**")
+    tab_df = pd.DataFrame(rows)
+    st.dataframe(tab_df[tab_df["Decision-maker"].isin([cm.AUTH_NAME[k] for k in SHOW])], hide_index=True, width="stretch")
+    st.caption(f"Myopic rule (first year whose gain covers the capital cost): median {yrs_txt(res['tM']['median'])}. "
+               + ("Finite horizon: thresholds are those of the first year." if finite else
+                  "Thresholds are computed numerically from the computed gains; closed-form values use the fitted curve."))
+    c1, c2 = st.columns(2)
+    c1.download_button("⬇ Results (CSV)", csv_bytes(tab_df), f"results_scenario{sc}.csv", "text/csv")
+    c2.download_button("⬇ Gain and optimal toll by demand level (CSV)", csv_bytes(curve), f"benefit_curve_scenario{sc}.csv", "text/csv")
+
+# ========================================================================= tab: within-year market
+with tabs[3]:
+    c1, c2, c3 = st.columns(3)
+    sc2 = c1.selectbox("Objective", [1, 2, 3], format_func=lambda s: cm.SC_NAME[s], index=1, key="sc2")
+    N_sel = c2.slider(DEM, 0.5, 4.0, 1.0, 0.1)
+    t_best = best_at(mkey, DATA_KEY, sc2, round(N_sel, 2), MK) if sc2 != 3 else 0.0
+    tau_sel = c3.number_input(f"Toll on {BR} ($)", 0.0, 40.0, round(t_best, 2), 0.25)
+    a0, a1 = MK.annual(N_sel, 0.0), MK.annual(N_sel, tau_sel)
+    c = st.columns(4)
+    c[0].metric("Optimal toll", f"${t_best:.2f}")
+    c[1].metric("Δ operator profit", money(a1["G1"] - a0["G1"]))
+    c[2].metric("Δ social welfare", money(a1["G2"] - a0["G2"]))
+    c[3].metric("Δ total cost", money(a1["TC"] - a0["TC"]))
+    e0, e1 = MK.solve(N_sel, 0.0), MK.solve(N_sel, tau_sel)
+    ht = MK.cells.assign(bridge_no_toll=e0["v2"].sum(1), bridge_toll=e1["v2"].sum(1), alt_no_toll=e0["v1"].sum(1),
+                         alt_toll=e1["v1"].sum(1))
+    wd = ht[ht.day_type == "weekday"].groupby("hour")[["bridge_no_toll", "bridge_toll", "alt_no_toll", "alt_toll"]].sum().reset_index()
     left, right = st.columns(2)
-    fa = go.Figure()
-    fa.add_scatter(x=sweep.toll, y=sweep.op_profit, name="Scenario 1: profit", line=dict(color=COLOR["naive"], width=3))
-    fa.add_scatter(x=sweep.toll, y=sweep.welfare_gain, name="Scenario 2: social welfare gain", line=dict(color=COLOR["blue"], width=3))
-    fa.add_scatter(x=sweep.toll, y=sweep.total_cost_saving, name="Scenario 3: total cost saving", line=dict(color=COLOR["sophisticated"], width=3))
-    fa.add_vline(x=tau_sel, line_dash="dot", line_color="#888888")
-    fa.add_hline(y=0, line_color="#555555")
-    fa.update_xaxes(title="Toll ($)"); fa.update_yaxes(title="$M per year vs no toll")
-    chart(left, styled(fa, f"Each scenario's objective against the toll (demand {N_sel:.1f}×)"), "sweep")
+    for where, a, b, name in ((left, "bridge_no_toll", "bridge_toll", BR), (right, "alt_no_toll", "alt_toll", ALT)):
+        fig = go.Figure()
+        fig.add_scatter(x=wd.hour, y=wd[a], name="No toll", mode="lines", line=dict(color=K, width=2.2))
+        fig.add_scatter(x=wd.hour, y=wd[b], name=f"Toll of ${tau_sel:.2f}", mode="lines", line=dict(color=VERM, dash="dot", width=2.6))
+        fig.update_xaxes(range=[0, 23], dtick=3)
+        fig.update_yaxes(rangemode="tozero")
+        where.markdown(f"**{name}**")
+        chart(where, styled(fig, "Hour", "Flow (veh/h)"), f"h_{a}")
+    st.caption("Weekday market flow by hour, both directions combined.")
+    st.download_button("⬇ Hourly flows (CSV)", csv_bytes(ht), f"hourly_N{N_sel:.1f}_toll{tau_sel:.2f}.csv", "text/csv")
 
-    ht = mk.hourly_table(N_sel, tau_sel)
-    wd = ht[ht.day_type == "weekday"]
-    fb = go.Figure()
-    fb.add_bar(x=wd.hour, y=wd.bridge_with_toll, name=f"{BR}, with toll", marker_color=COLOR["blue"])
-    fb.add_bar(x=wd.hour, y=wd.diverted_to_garcon, name=f"Moved to {ALT}", marker_color=COLOR["naive"])
-    fb.add_scatter(x=wd.hour, y=wd.bridge_no_toll, name=f"{BR}, no toll", mode="lines",
-                   line=dict(color="#FFFFFF", dash="dot", width=2))
-    fb.update_layout(barmode="stack"); fb.update_xaxes(title="Hour (weekday)"); fb.update_yaxes(title="Vehicles per hour")
-    chart(right, styled(fb, "Weekday traffic by hour"), "hourly")
-    st.download_button("⬇ Hourly traffic at this demand and toll (CSV)", csv_bytes(ht),
-                       f"hourly_{N_sel:.1f}x_toll{tau_sel:.2f}.csv", "text/csv")
+# ========================================================================= tab: census tract map
+with tabs[4]:
+    if not CUSTOM:
+        st.markdown("Each market trip is split equally between the census tracts at its two ends (2020 tracts of "
+                    "Escambia and Santa Rosa counties). Enter a growth scenario by county or by tract to see the "
+                    "optimal toll for that scenario and where its effects fall.")
+        c1, c2, c3, c4 = st.columns(4)
+        sc_m = c1.selectbox("Objective", [2, 1], format_func=lambda s: cm.SC_NAME[s], key="sc_map")
+        gE = c2.number_input("Growth, Escambia tracts (%)", -50.0, 200.0, 0.0, 1.0) / 100
+        gS = c3.number_input("Growth, Santa Rosa tracts (%)", -50.0, 200.0, 0.0, 1.0) / 100
+        gX = c4.number_input("Growth, trip ends outside the two counties (%)", -50.0, 200.0, 0.0, 1.0) / 100
+        geoids = [f["properties"]["GEOID"] for f in TRACTS["features"]]
+        growth = {gid: (gE if gid.startswith("12033") else gS) for gid in geoids}
+        with st.expander("Growth or population by tract (optional upload)"):
+            st.write("Upload a CSV with GEOID and either growth_pct, or population_base and population_future. "
+                     "Tracts not in the file keep their county growth. A population column (population_base) also "
+                     "enables results per 1,000 residents.")
+            st.download_button("⬇ Tract template (CSV)", csv_bytes(pd.DataFrame({"GEOID": geoids, "growth_pct": 0.0,
+                                                                                "population_base": "", "population_future": ""})),
+                               "tract_growth_template.csv", "text/csv")
+            upt = st.file_uploader("Upload tract growth or population (CSV)", type="csv", key="tract_up")
+        POP = None
+        if upt is not None:
+            try:
+                tg = pd.read_csv(upt, dtype={"GEOID": str})
+                tg["GEOID"] = tg.GEOID.str.zfill(11)
+                if "population_base" in tg and "population_future" in tg and tg.population_future.notna().any():
+                    ok = tg.population_base.astype(float) > 0
+                    for gid, a, b in zip(tg.GEOID[ok], tg.population_base[ok].astype(float), tg.population_future[ok].astype(float)):
+                        growth[gid] = b / a - 1
+                elif "growth_pct" in tg:
+                    for gid, v in zip(tg.GEOID, tg.growth_pct.astype(float)):
+                        growth[gid] = v / 100
+                if "population_base" in tg and pd.to_numeric(tg.population_base, errors="coerce").notna().any():
+                    POP = pd.to_numeric(tg.set_index("GEOID").population_base, errors="coerce")
+            except Exception as err:
+                st.error(f"Could not read the file: {err}")
+        fac = cm.tract_factors(TRACT_SHARE, growth, gX)
+        mks = MK.scaled(fac)
+        w = MK.qhat
+        f_arr = np.vectorize(lambda i: fac.get(int(i), 1.0) if i >= 0 else 1.0)(MK.gid)
+        N_eq = float((w * f_arr * MK.days[:, None]).sum() / (w * MK.days[:, None]).sum())
 
-# ------------------------------------------------------------------------- tab 5: compare runs
-with tab5:
-    st.write("Save the results of the current inputs, change any input in the sidebar, and save again. "
-             "Saved runs are listed side by side below.")
+        @st.cache_data(show_spinner="Solving the optimal toll for this growth scenario …", max_entries=24)
+        def scen_toll(key, sc_, _mks):
+            t_, B_, _ = _mks.best_toll(sc_, 1.0, None, step=0.5)
+            return t_, B_
+
+        fkey = (mkey, sc_m, round(gE, 4), round(gS, 4), round(gX, 4), tuple(sorted((k, round(v, 4)) for k, v in growth.items())))
+        tau_opt, B_opt = scen_toll(fkey, sc_m, mks)
+        thm = R[sc_m]["thresholds"]
+        c = st.columns(4)
+        c[0].metric("Demand level N", f"{N_eq:.3f}")
+        c[1].metric("Optimal toll", f"${tau_opt:.2f}")
+        c[2].metric("Annual gain", money(B_opt))
+        dec = []
+        for k in cm.AUTH:
+            tk = thm[k]
+            if not np.isfinite(tk):
+                dec.append(f"{cm.AUTH_NAME[k]}: never")
+            elif N_eq >= tk:
+                dec.append(f"{cm.AUTH_NAME[k]}: toll now")
+            else:
+                yrs_ = np.log(tk / N_eq) / params.eta if params.eta > 0 else np.inf
+                dec.append(f"{cm.AUTH_NAME[k]}: wait until N = {tk:.3f}" + (f" (about {yrs_txt(yrs_)} at the mean growth)" if np.isfinite(yrs_) else ""))
+        c[3].metric("Decision (time-consistent)", "toll now" if dec[0].endswith("toll now") else ("never" if dec[0].endswith("never") else "wait"))
+        st.caption("Decision by decision-maker: " + "; ".join(dec) + ". The thresholds are those of the "
+                   "corridor-wide analysis; the scenario is placed on that scale by its demand-weighted growth.")
+        tout = cm.tract_outcomes(mks, tau_opt, TRACT_SHARE)
+        VARS = {"Market trips per day (no toll)": ("q0", "Blues", "trips/day"),
+                f"Share using {BR} (no toll)": ("share_route2", "Blues", "share"),
+                f"Trips moved to {ALT} per day": ("moved_to_route1", "Oranges", "trips/day"),
+                "Trips not made per day": ("not_made", "Oranges", "trips/day"),
+                "Tolls paid per day ($)": ("toll_paid", "Oranges", "$/day"),
+                "Change in consumer surplus per day ($)": ("dCS", "Reds_r", "$/day"),
+                "Change in consumer surplus per trip ($)": ("dCS_per_trip", "Reds_r", "$/trip"),
+                "Assumed growth (%)": ("growth_pct", "RdBu", "%")}
+        tout["growth_pct"] = tout.geoid.map(lambda gid: 100 * growth.get(gid, 0.0))
+        if POP is not None:
+            tout["pop"] = tout.geoid.map(POP)
+            tout["toll_per_1000"] = 1000 * tout.toll_paid / tout["pop"]
+            tout["dCS_per_1000"] = 1000 * tout.dCS / tout["pop"]
+            VARS["Tolls paid per day per 1,000 residents ($)"] = ("toll_per_1000", "Oranges", "$/day")
+            VARS["Change in consumer surplus per day per 1,000 residents ($)"] = ("dCS_per_1000", "Reds_r", "$/day")
+        cA, cB = st.columns([3, 1])
+        var = cA.selectbox("Show on the map", list(VARS))
+        basemap = cB.selectbox("Background", ["Outline map", "Streets (CARTO, needs WebGL)"])
+        col_, scale, unit = VARS[var]
+        allg = pd.DataFrame({"geoid": geoids}).merge(tout, on="geoid", how="left")
+        names = {f["properties"]["GEOID"]: f"{f['properties']['NAMELSAD']}, {f['properties']['NAMELSADCO']}" for f in TRACTS["features"]}
+        allg["name"] = allg.geoid.map(names)
+        z = allg[col_]
+        if basemap.startswith("Streets"):
+            fig = go.Figure(go.Choroplethmap(
+                geojson=TRACTS, locations=allg.geoid, z=z, featureidkey="properties.GEOID", colorscale=scale,
+                zmid=0 if col_ == "growth_pct" else None, marker_line_color="#4d4d4d", marker_line_width=0.5,
+                marker_opacity=0.8, colorbar=dict(title=dict(text=unit, font=FONT), tickfont=FONT, thickness=14, len=0.8,
+                                                  outlinecolor="#000000", outlinewidth=1), customdata=allg[["name"]],
+                hovertemplate="%{customdata[0]}<br>%{z:,.2f}<extra></extra>"))
+            fig.update_layout(map=dict(style="carto-positron", center=dict(lat=30.62, lon=-87.10), zoom=8.3),
+                              height=620, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#FFFFFF", font=FONT)
+        else:
+            fig = tract_map(TRACTS, allg.geoid, z, allg.name, scale, unit, centered=(col_ == "growth_pct"))
+        chart(st, fig, "tractmap")
+        st.caption(f"{var} by 2020 census tract, at the optimal toll of ${tau_opt:.2f} ({cm.SC_NAME[sc_m].lower()}). "
+                   "Trips with one end outside the two counties are counted at their end inside them. Tracts with few "
+                   "sampled trips have uncertain values." + (" Basemap © OpenStreetMap contributors, © CARTO." if basemap.startswith("Streets") else ""))
+        show = allg[["geoid", "name", "growth_pct", "q0", "share_route2", "moved_to_route1", "not_made", "toll_paid", "dCS"]].rename(
+            columns={"geoid": "GEOID", "name": "Tract", "growth_pct": "Growth (%)", "q0": "Trips/day (no toll)",
+                     "share_route2": f"Share via {BR}", "moved_to_route1": f"Moved to {ALT}/day", "not_made": "Not made/day",
+                     "toll_paid": "Tolls paid ($/day)", "dCS": "Δ consumer surplus ($/day)"})
+        st.dataframe(show.sort_values("Trips/day (no toll)", ascending=False).round(3), hide_index=True, width="stretch", height=320)
+        st.download_button("⬇ Tract results (CSV)", csv_bytes(show), "tract_results.csv", "text/csv")
+    else:
+        st.write(f"Upload a zone map and daily trips by zone for {BR} and {ALT}. Each zone's travelers respond like "
+                 "the corridor's average traveler on the same route (assumption).")
+        gj = st.file_uploader("Zone map (GeoJSON, with an id property)", type=["geojson", "json"], key="zgeo")
+        zc = st.file_uploader("Daily trips by zone (CSV: zone_id, route1_trips_per_day, route2_trips_per_day)", type="csv", key="zcsv")
+        if gj is not None and zc is not None:
+            import json as _json
+            Z = _json.loads(gj.getvalue().decode("utf-8"))
+            props = list(Z["features"][0]["properties"])
+            idp = st.selectbox("Property holding the zone id", props)
+            zt = pd.read_csv(zc, dtype={"zone_id": str})
+            sc_m = st.selectbox("Objective", [2, 1], format_func=lambda s: cm.SC_NAME[s], key="sc_mapc")
+            tau_opt = R[sc_m]["base"]["toll"]
+            rr = cm.route_ratios(MK, tau_opt)
+            zt["tolls_paid"] = zt.route2_trips_per_day * rr[2]["toll_per_trip"]
+            zt["moved"] = zt.route2_trips_per_day * rr[2]["moved"]
+            zt["dCS"] = zt.route2_trips_per_day * rr[2]["dCS_per_trip"] + zt.route1_trips_per_day * rr[1]["dCS_per_trip"]
+            var = st.selectbox("Show", ["tolls_paid", "moved", "dCS"])
+            lat = np.mean([np.mean(np.array(f["geometry"]["coordinates"][0] if f["geometry"]["type"] == "Polygon" else f["geometry"]["coordinates"][0][0])[:, 1]) for f in Z["features"]])
+            lon = np.mean([np.mean(np.array(f["geometry"]["coordinates"][0] if f["geometry"]["type"] == "Polygon" else f["geometry"]["coordinates"][0][0])[:, 0]) for f in Z["features"]])
+            fig = go.Figure(go.Choroplethmap(geojson=Z, locations=zt.zone_id, z=zt[var], featureidkey=f"properties.{idp}",
+                                             colorscale="Oranges" if var != "dCS" else "Reds_r", marker_line_width=0.5,
+                                             marker_opacity=0.8, colorbar=dict(tickfont=FONT)))
+            fig.update_layout(map=dict(style="carto-positron", center=dict(lat=lat, lon=lon), zoom=8), height=600,
+                              margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#FFFFFF")
+            chart(st, fig, "zonemap")
+            st.dataframe(zt, hide_index=True, width="stretch")
+        else:
+            st.info("Waiting for both files.")
+
+# ========================================================================= tab: compare runs
+with tabs[5]:
+    st.write("Save the results of the current inputs, change any input in the sidebar and save again. Saved runs are "
+             "listed side by side.")
     c1, c2 = st.columns([3, 1])
-    run_name = c1.text_input("Name of this run", f"Run {len(ss.get('runs', [])) + 1}")
+    run_name = c1.text_input("Name of this run", f"Run {len(ss.get('runs', [])) // 3 + 1}")
     if c2.button("Save this run", width="stretch"):
-        rows = []
         for sc_ in (1, 2, 3):
-            t_ = R[sc_]["table"].set_index("authority")
-            row = {"Run": run_name, "Scenario": tm.SCENARIOS[sc_].split(": ")[1], "Bridge": BR,
-                   "Horizon": f"{params.H} yr" if finite else "Infinite", "Interest rate": f"{100 * r:.1f}%",
-                   "Term (yr)": term, "ε": eps, "Value of time ($/h)": round(xi, 2), "Cₚ ($M)": Cp,
-                   "Cₘ ($M/yr)": Cm, "Cₐ ($M/yr)": Ca, "Growth": eta, "Volatility": sigma,
-                   f"Best toll at base demand": f"${R[sc_]['toll_2020']:.2f}"}
-            for _, n in tm.AUTHORITIES:
-                v = t_.loc[n, "median_start"] if n in t_.index else np.nan
-                row[f"Median start, {n.lower()}"] = ("now" if v == 0 else (f"year {v:.1f}" if np.isfinite(v) else "not within horizon"))
-                row[f"Value, {n.lower()}"] = money(t_.loc[n, "value"]) if n in t_.index else "–"
-            rows.append(row)
-        ss.setdefault("runs", []).extend(rows)
+            res_ = R[sc_]
+            row = {"Run": run_name, "Objective": cm.SC_NAME[sc_], "Corridor": BR,
+                   "Horizon": f"{H} yr" if finite else "Infinite", "r": f"{100 * r:.1f}%", "Tₐ": Ta, "ε": eps,
+                   "ξ ($/veh-h)": round(xi, 2), f"Toll on {ALT}": tau1, "Delay slope": slope2, "Cₚ ($M)": Cp,
+                   "η": eta, "σ": sigma, "Optimal toll": f"${res_['base']['toll']:.2f}", "Annual gain": money(res_["base"]["gain"])}
+            for k in cm.AUTH:
+                row[f"Threshold, {cm.AUTH_NAME[k].lower()}"] = thr(res_["thresholds"][k])
+                row[f"Median decision, {cm.AUTH_NAME[k].lower()}"] = yrs_txt(res_["times"][k]["median"])
+            ss.setdefault("runs", []).append(row)
     runs = pd.DataFrame(ss.get("runs", []))
     if runs.empty:
         st.info("No saved runs yet.")
     else:
-        pick = st.multiselect("Scenarios", list(runs.Scenario.unique()), default=list(runs.Scenario.unique()))
-        st.dataframe(runs[runs.Scenario.isin(pick)], hide_index=True, width="stretch")
+        st.dataframe(runs, hide_index=True, width="stretch")
         c1, c2 = st.columns(2)
         c1.download_button("⬇ Saved runs (CSV)", csv_bytes(runs), "saved_runs.csv", "text/csv")
         if c2.button("Clear saved runs"):
             ss.runs = []
             st.rerun()
-    st.markdown("""
-**Inputs worth comparing**
-- **Interest rate** (2–11%) and **planning horizon** (infinite or finite, and its length): how strongly the future counts.
-- **Administration term** and **present bias ε**: how far naïve and sophisticated decision-makers drift from the time-consistent one.
-- **Value of time**: what travelers lose to delay and detours, so how much a toll can gain.
-- **Cₚ, Cₘ, Cₐ** and **cost per transaction**: what tolling costs; higher costs push the start later.
-- **Demand growth, volatility and shocks**: how soon demand reaches the start threshold.
-- **Demand sensitivity ω** and **bridge delay in the busiest hour**: how travelers respond to a toll and how congested the bridge is.
-- **Bridge and route data**: another bridge's hourly traffic, trip lengths and times, and the toll on the alternative route.
-""")
 
-# ------------------------------------------------------------------------- tab 3: data
-with tab3:
-  if CUSTOM:
-    st.write(f"Hourly traffic entered for {BR} and {ALT} ({BASE}). Weekdays count 261 days and weekend days 104 "
-             "days in a year.")
-    fig = go.Figure()
-    for dt, dash in (("weekday", "solid"), ("weekend", "dash")):
-        s_ = DATA[DATA.day_type == dt]
-        fig.add_scatter(x=s_.hour, y=s_.pensacola_bay_veh, name=f"{BR}, {dt}", mode="lines",
-                        line=dict(color=COLOR["blue"], width=3, dash=dash))
-        fig.add_scatter(x=s_.hour, y=s_.garcon_point_veh, name=f"{ALT}, {dt}", mode="lines",
-                        line=dict(color=COLOR["naive"], width=3, dash=dash))
-    fig.update_xaxes(title="Hour"); fig.update_yaxes(title="Vehicles per hour")
-    chart(st, styled(fig, "Traffic by hour and route"), "data_c")
-    st.dataframe(pd.DataFrame([(BR, L2, T2), (ALT, L1, T1)], columns=["Route", "Length (km)", "Time (min)"]),
-                 hide_index=True)
-  else:
-        st.write("INRIX connected-vehicle trips crossing the Pensacola Bay or Garcon Point Bridge, 3–16 August 2020 "
-                 "(10 weekdays, 4 weekend days), prepared by the project team. Only trips between the west side "
-                 "(Escambia) and the east side (Gulf Breeze and the Santa Rosa peninsula) are used.")
+# ========================================================================= tab: data
+with tabs[6]:
+    if CUSTOM:
+        st.write(f"Hourly traffic entered for {BR} and {ALT} ({BASE}); 261 weekdays and 104 weekend days per year.")
         fig = go.Figure()
         for dt, dash in (("weekday", "solid"), ("weekend", "dash")):
-            s = DATA[DATA.day_type == dt]
-            fig.add_scatter(x=s.hour, y=s.pensacola_bay_veh, name=f"Pensacola Bay Bridge, {dt}", mode="lines",
-                            line=dict(color=COLOR["blue"], width=3, dash=dash))
-            fig.add_scatter(x=s.hour, y=s.garcon_point_veh, name=f"Garcon Point, {dt}", mode="lines",
-                            line=dict(color=COLOR["naive"], width=3, dash=dash))
-        fig.update_xaxes(title="Trip start hour (local time)"); fig.update_yaxes(title="Expanded trips per hour")
-        chart(st, styled(fig, "Demand by hour and route (expanded)"), "data")
-        c1, c2 = st.columns(2)
-        c1.markdown("**Sample**")
-        c1.dataframe(pd.DataFrame([
-            ("Trips in file", "10,945"),
-            ("Pensacola Bay only / Garcon only / both", "8,918 / 1,997 / 30"),
-            ("West–east trips (one bridge)", "8,687"),
-            ("of which Garcon Point / Pensacola Bay", "809 (9.3%) / 7,878"),
-            ("Expanded weekday: Garcon / Pensacola Bay", "2,171 / 57,004 per day"),
-            ("Expanded weekend: Garcon / Pensacola Bay", "1,713 / 30,053 per day"),
-        ], columns=["Item", "Value"]), hide_index=True, width="stretch")
-        c2.markdown("**Median route length and time**")
-        c2.dataframe(pd.DataFrame([("Garcon Point", 809, 63.04, 57.35), ("Pensacola Bay", 7878, 27.22, 34.04)],
-                                  columns=["Route", "Trips", "Distance (km)", "Duration (min)"]), hide_index=True, width="stretch")
-        c2.markdown("**Expansion factors**")
-        c2.dataframe(pd.DataFrame([
-            ("Pensacola Bay", "all days", "56,000 (FDOT 2020 AADT, site 580261)", 87.62),
-            ("Garcon Point", "weekday", "5,460 (digitized profile, 17–23 Aug 2020)", 30.49),
-            ("Garcon Point", "weekend", "4,170 (digitized profile, 17–23 Aug 2020)", 70.68),
-        ], columns=["Bridge", "Days", "Reference volume (veh/day)", "Factor"]), hide_index=True, width="stretch")
+            s_ = hourly[hourly.day_type == dt]
+            fig.add_scatter(x=s_.hour, y=s_.bridge_veh, name=f"{BR}, {dt}", mode="lines", line=dict(color=K, dash=dash, width=2))
+            fig.add_scatter(x=s_.hour, y=s_.alternative_route_veh, name=f"{ALT}, {dt}", mode="lines",
+                            line=dict(color=VERM, dash="dot" if dt == "weekday" else "dashdot", width=2))
+        chart(st, styled(fig, "Hour", "Flow (veh/h)"), "data_c")
+    else:
+        cal = cm.CAL
+        st.markdown(f"""
+**Trips.** INRIX Trips and Trajectories, 3–16 August 2020 (10 weekdays, 4 weekend days): 10,945 trips crossed a bridge,
+of which 8,687 single-bridge trips between the west side (Pensacola, Escambia County) and the east side (Gulf Breeze
+and the Santa Rosa County peninsula) form the competing market (809 via Garcon Point, 7,878 via Pensacola Bay).
+Trips were expanded to the 2020 AADT of the Pensacola Bay Bridge (factor 87.62) and to FDOT's typical weekday and
+weekend profiles of the Garcon Point Bridge (30.49 and 70.68).
+
+**What the website receives.** Trip records are licensed and are not published. The model is calibrated from
+{cal['groups']:,} groups of trips that share the hour, day type, direction and route and have similar route costs
+(at least five trips per group; {cal['pooled_groups']} cells with fewer trips use the averages of their route, day
+type and direction). Each group carries the average route lengths and times and the spread of its trips' route
+preferences, so the calibration reproduces the observed hourly flows exactly. The census tract shares of each
+group come from the tracts of its trips' ends.
+
+**Calibration.** Circuity factors {cal['circuity']['Route 1']:.3f} (Garcon Point) and {cal['circuity']['Route 2']:.3f}
+(Pensacola Bay); uncongested time {cal['time_intercept_min']['Route 1']:.2f} + {cal['time_slope_min_per_km']['Route 1']:.3f}·km
+and {cal['time_intercept_min']['Route 2']:.2f} + {cal['time_slope_min_per_km']['Route 2']:.3f}·km minutes; delay slope of
+the Pensacola Bay Bridge {1000 * cal['delay_slope_route2_min_per_vph']:.2f} min per 1,000 veh/h (standard error
+{cal['delay_slope_se_min_per_1000vph']:.2f}), estimated with hour-by-day-type fixed effects.
+
+**Demand process.** Pensacola Bay Bridge AADT, FDOT site 580261: 2013–2018 from the Florida-Alabama TPO (2020),
+2020 from FDOT (56,000), 2021–2025 from the FDOT historical AADT service. Drift and volatility from undisturbed years;
+jumps from Hurricanes Ivan (2004) and Sally (2020).
+
+**Census tracts.** U.S. Census Bureau 2020 cartographic boundary file (1:500,000), Escambia and Santa Rosa counties.
+""")
+        fig = go.Figure()
+        for dt, dash in (("weekday", "solid"), ("weekend", "dash")):
+            s_ = HOURLY[HOURLY.day_type == dt]
+            fig.add_scatter(x=s_.hour, y=s_.pensacola_bay_veh, name=f"Pensacola Bay, {dt}", mode="lines", line=dict(color=K, dash=dash, width=2))
+            fig.add_scatter(x=s_.hour, y=s_.garcon_point_veh, name=f"Garcon Point, {dt}", mode="lines",
+                            line=dict(color=VERM, dash="dot" if dt == "weekday" else "dashdot", width=2))
+        fig.update_xaxes(range=[0, 23], dtick=3)
+        st.markdown("**Expanded market flow by hour**")
+        chart(st, styled(fig, "Hour", "Flow (veh/h)"), "data")
         st.markdown("""
-    **Known limitations of the data**
-    - Expanded weekday demand on the Pensacola Bay Bridge (57,004) exceeds the bridge's 2020 AADT (56,000), because one all-days factor is used. The two bridges are expanded differently, so the 9.3% Garcon share is a sample share; the expanded share is about 3.7%.
-    - August 2020 falls in the COVID-19 period and in beach season, a month before Hurricane Sally closed the Pensacola Bay Bridge (Sept 2020 – May 2021).
-    - INRIX gives the trip start hour, not the hour the bridge is crossed, and whole-trip times rather than bridge-segment speeds.
-    - Growth, volatility and shocks need the multi-year FDOT counts; the demand sensitivity needs toll variation (e.g. the Garcon toll suspension in 2020–21 or the September 2025 toll change).
+**Sources**
+- FDOT, Pensacola Bay Bridge updates and FAQ: <https://fdot.gov/info/PensacolaBay>
+- FDOT Enterprise Toll Operations, FY 2021 Toll Operations Annual Report: <https://floridasturnpike.com/wp-content/uploads/2022/01/04_Department-operated-Facilities.pdf>
+- FDOT toll rates, effective September 28, 2025: <https://floridasturnpike.com/wp-content/uploads/2025/09/Panhandle-9-2025.pdf>
+- USDOT (2024), Benefit-Cost Analysis Guidance for Discretionary Grant Programs (2025 update)
+- U.S. Census Bureau, 2020 cartographic boundary files
+""")
 
-    **Sources**
-    - FDOT, Pensacola Bay Bridge updates and FAQ: <https://fdot.gov/info/PensacolaBay>
-    - FDOT Traffic Information (Florida Traffic Online): <https://www.fdot.gov/statistics/trafficdata>
-    - FDOT Enterprise Toll Operations, FY 2021 Toll Operations Annual Report, Department-operated facilities: <https://floridasturnpike.com/wp-content/uploads/2022/01/04_Department-operated-Facilities.pdf>
-    - FDOT toll rates, effective September 28, 2025: <https://floridasturnpike.com/wp-content/uploads/2025/09/Panhandle-9-2025.pdf>
-    """)
-
-# ------------------------------------------------------------------------- tab 4: model
-with tab4:
+# ========================================================================= tab: model
+with tabs[7]:
     st.markdown(r"""
-### 1. Cost of a trip
+The dashboard runs `analysis/bridge_model.py`, the code of the manuscript's numerical results.
 
-$$\Lambda_p = \xi\,[T^0_p + \ell^B_p\,t_{m,p}\,V_p] + C_v\,\ell_p + \tau_p$$
+**Within-year market.** For every hour, day type and direction, trips choose the cheaper bridge. The cost of route $p$ is
+$\Lambda_p = \xi\,[T^0_p + \ell^B_p t_{m,p} V_p] + C_v \ell_p + \tau_p$, demand is $q = \bar q(N)\,e^{-\omega\mu}$ and routes
+satisfy Wardrop's user equilibrium. The equilibrium is solved exactly: ordered by their route-cost difference, travelers
+split at one point, and each bridge's flow follows from the Lambert W function.
 
-A trip on route $p$ (1 = Garcon Point, 2 = Pensacola Bay Bridge) costs its travel time, valued at $\xi$ dollars per hour,
-plus vehicle operating cost per km, plus the toll. Travel time has a free-flow part $T^0_p$ and a delay on the bridge that
-grows in a straight line with the hourly traffic $V_p$.
+**Objectives.** Scenario 1: $R_1 + R_2 - \Phi^C - c_{4,1}\sum V_1$ (one operator of both bridges). Scenario 2: consumer
+surplus $\sum q/\omega$ plus toll revenue minus costs. Scenario 3: users' and agency costs with demand fixed. The annual
+gain from tolling is $B(N) = \max_\tau G(\tau;N) - G(0;N)$.
 
-*Reference:* Li and Guo (2017).
+**Demand.** $dN_t/N_t = \eta\,dt + \sigma\,dw_t + d(\sum U_i)$, with jumps at rate $\lambda_J$.
 
-### 2. How many trips are made
+**Decision.** The toll is decided the first time demand reaches a threshold. The value of tolling at demand $N$ is
+$F(N) = \mathrm{E}[\int_\Delta^\infty B(N_s)e^{-\rho s}ds] - C_P$. Thresholds are computed numerically from the computed
+$B(N)$ on a monthly demand lattice for time-consistent, naïve and sophisticated authorities (new administrations arrive at
+rate $1/T_a$ and discount later payoffs by $\varepsilon$); closed forms with $B(N) \approx \beta_0 + \beta_1\sqrt N + \beta_2 N$
+are also shown. The finite horizon is solved by backward induction with yearly decisions.
 
-$$q = \bar q\,e^{-\omega\mu}, \qquad \bar q(N) = N\,\bar q^{\,0}$$
+**Census tract map (dashboard only).** Each group of trips is divided among the tracts of its trips' ends. A growth
+scenario multiplies each group's potential demand by the mean growth of its ends; background traffic in each hour grows
+with the hour's mean factor. The optimal toll is re-computed for the scaled market.
 
-Trips fall smoothly as the cost $\mu$ of the cheapest route rises; $\omega$ sets how fast. $\bar q^{\,0}$ is the hourly demand
-of August 2020, recovered from the INRIX flows, and $N$ scales it up or down as demand grows.
-
-*References:* Li and Guo (2017); Guo et al. (2018).
-
-### 3. Route choice
-Every route that is used costs the same, $\mu$; an unused route costs at least $\mu$. A toll on the bridge moves travelers to
-Garcon Point only when the bridge becomes as costly as the Garcon route.
-
-*Reference:* Wardrop (1952).
-
-### 4. The three scenarios (each chooses its own toll every year)
-**Scenario 1, profit maximization** (one toll operator collects the tolls on both bridges):
-
-$$\Pi = \sum \tau_1 V_1 + \sum \tau\,V_2 \;-\; \big(C_A + C_M + c_4 \sum V_2\big) \;-\; c_{4,1} \sum V_1$$
-
-Toll revenue on both bridges minus administration cost $C_A$, maintenance cost $C_M$ and the cost of each toll transaction. Travelers who switch to the tolled bridge still pay the operator.
-
-*References:* Li and Guo (2017); Guo et al. (2018), producer surplus.
-
-**Scenario 2, social welfare maximization:**
-
-$$SW = \frac{\sum q}{\omega} + \Pi$$
-
-Travelers' consumer surplus plus the operator's profit. With this demand curve, consumer surplus equals the number of trips divided by $\omega$.
-
-*References:* Li and Guo (2017); Guo et al. (2018).
-
-**Scenario 3, total cost minimization** (the Mayor of Pensacola's view):
-
-$$TC = \sum f_p\,\Lambda_p \;+\; \big(C_A + C_M + c_4 \sum V_2\big)$$
-
-What travelers spend (time, operating cost and tolls) plus the cost of running the toll, with the number of trips held fixed.
-Total cost can only be minimized with fixed demand; with elastic demand it would push trips toward zero. Because a toll only
-adds to what travelers pay here, it can never lower total cost in this corridor.
-
-*References:* Guo et al. (2018); Guo et al. (2023).
-
-The capital cost $C_P$ is paid once, when tolling starts. Whatever the scenario, the toll is reset every year to the best
-toll for that year's demand.
-
-### 5. Annual benefit of tolling
-
-$$B(N) = \max_\tau G(\tau;N) - G(0;N) \approx \beta_0 + \beta_1\sqrt N + \beta_2 N$$
-
-$G$ is the scenario's objective (profit, welfare, or minus total cost). $B$ is how much better a year is with the best toll
-than without one. A smooth curve is fitted to the computed values, with $\beta_0$ fixed at $-(C_A + C_M)$.
-
-*References:* Li and Guo (2017); Guo et al. (2023).
-
-### 6. How demand moves over time
-
-$$\frac{dN_t}{N_t} = \eta\,dt + \sigma\,dw_t + d\Big(\sum U_i\Big)$$
-
-Demand grows on average at rate $\eta$, moves randomly with volatility $\sigma$, and drops suddenly by $U$ when a shock
-occurs (on average $\lambda_J$ shocks a year), such as the 2020–21 bridge closure.
-
-*Reference:* Guo et al. (2023).
-
-### 7. Value of starting the toll (infinite horizon)
-
-$$F(N) = \mathrm{E}\Big[\int_\Delta^\infty B(N_s)\,e^{-\rho s}\,ds\Big] - C_P = l_0 + l_1\sqrt N + l_2 N$$
-
-The expected discounted benefit from the time the toll is set up ($\Delta$ years later) onward, minus the capital cost.
-$\rho = \ln(1+r)$ is the interest rate in continuous form.
-
-*Reference:* Guo et al. (2023).
-
-### 8. Present-biased authorities
-An administration values benefits fully while it is in office and multiplies those that come after its term by $\varepsilon \le 1$.
-- **Time-consistent** ($\varepsilon = 1$): no bias.
-- **Naïve:** believes later administrations will follow its plan.
-- **Sophisticated:** expects later administrations to follow their own preferences.
-
-
-*References:* Guo et al. (2018), building on Laibson (1997) and Harris and Laibson (2013).
-
-### 9. When to start (infinite horizon)
-
-$$\sqrt{N^*} = \frac{l_1(1-2b_1) + \sqrt{l_1^2(2b_1-1)^2 - 16\,l_0 l_2\, b_1(b_1-1)}}{4\,l_2(b_1-1)}$$
-
-Tolling starts the first time demand reaches the threshold $N^*$. Below it, waiting is worth more than starting.
-$b_1$ solves $\tfrac12\sigma^2 b(b-1) + \eta b + \lambda_J \mathrm{E}[(1+U)^b] - (\lambda_J + \rho) = 0$.
-- **Sophisticated authority:** uses the same formula with $b_1$ replaced by $(1-\varepsilon)b_2 + \varepsilon b_1$, where $b_2$
-  solves the same equation with $\rho + 1/\text{term}$.
-- **Naïve authority:** its threshold solves a single equation between 0 and $N^*$.
-
-
-*References:* Guo et al. (2023) for $N^*$; Guo et al. (2018) for the naïve and sophisticated thresholds.
-
-### 10. When to start (finite horizon)
-Decisions are made once a year up to the horizon. Benefits are discounted by $1/(1+r)$ per year, and administrations last
-exactly one term. Starting in year $t$ is worth the discounted benefits from year $t+\Delta$ to the horizon, minus $C_P$.
-Working backward from the last year, each year compares starting now with waiting:
-- **Time-consistent:** uses unbiased weights.
-- **Naïve:** each administration plans with its own weights.
-- **Sophisticated:** each administration anticipates what the next ones will do.
-
-
-*References:* Li and Guo (2017) for yearly discounting; Laibson (1997) for the yearly present-bias weights; Dixit and
-Pindyck (1994) for backward induction.
-
-### Simplifications in this dashboard
-- All west–east trips are treated as one origin–destination pair, and the trips observed on Garcon Point are held fixed.
-- One toll applies to all hours of the day.
-- All inputs except the INRIX data are illustrative.
-
-### References
-- Dixit, A., Pindyck, R., 1994. *Investment Under Uncertainty.* Princeton University Press.
-- Guo, Q.-W., Chen, S., Schonfeld, P., Li, Z., 2018. How time-inconsistent preferences affect investment timing for rail transit. *Transportation Research Part B* 118, 172–192.
-- Guo, Q., Chen, S., Sun, Y., Schonfeld, P., 2023. Investment timing and length choice for a rail transit line under demand uncertainty. *Transportation Research Part B* 175, 102800.
-- Harris, C., Laibson, D., 2013. Instantaneous gratification. *Quarterly Journal of Economics* 128, 205–248.
-- Laibson, D., 1997. Golden eggs and hyperbolic discounting. *Quarterly Journal of Economics* 112(2), 443–478.
-- Li, Z.-C., Guo, Q.-W., 2017. Optimal time for implementing cordon toll pricing scheme in a monocentric city. *Papers in Regional Science* 96(1), 163–190.
-- Nakamura, K., Kockelman, K.M., 2002. Congestion pricing and roadspace rationing: an application to the San Francisco Bay Bridge corridor. *Transportation Research Part A* 36(5), 403–417.
-- Wardrop, J.G., 1952. Some theoretical aspects of road traffic research. *Proceedings of the Institution of Civil Engineers, Part II* 1(3), 325–378.
+**References.** Beckmann et al. (1956); Wardrop (1952); Corless et al. (1996); Li and Guo (2017), *Papers in Regional
+Science* 96(1), 163–190; Guo et al. (2018), *Transportation Research Part B* 118, 172–192; Guo et al. (2023),
+*Transportation Research Part B* 175, 102800; Laibson (1997); Harris and Laibson (2013); Hirschman et al. (1995);
+Nakamura and Kockelman (2002); USDOT (2024).
 """)
