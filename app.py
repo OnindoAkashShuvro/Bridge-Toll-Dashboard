@@ -412,9 +412,15 @@ with TOP:
             if runs_:
                 pts_ = [c for r_ in runs_ for c in r_]
                 a_, b_ = max(((p1, p2) for p1 in (pts_[0], pts_[-1]) for p2 in pts_), key=lambda z: geo.haversine_km(z[0], z[1]))
+                # extend about 2 km beyond each end along the bridge, so the trip includes the approaches
+                span_ = max(geo.haversine_km(a_, b_), 0.05)
+                ext_ = 2.0 / span_
+                dx_, dy_ = b_[0] - a_[0], b_[1] - a_[1]
+                a_ = (a_[0] - ext_ * dx_, a_[1] - ext_ * dy_)
+                b_ = (b_[0] + ext_ * dx_, b_[1] + ext_ * dy_)
                 o_hit = o_hit or dict(name="End of " + hit2["name"], lon=a_[0], lat=a_[1])
                 d_hit = d_hit or dict(name="Other end of " + hit2["name"], lon=b_[0], lat=b_[1])
-                st.caption(f"Trip used: from one end of {hit2['name']} to the other.")
+                st.caption(f"Trip used: across {hit2['name']}, from about 2 km before one end to about 2 km past the other.")
             else:
                 st.info("This bridge is mapped as a point; search a trip origin and destination.")
         dL2, dT2, dL1, dT1 = 27.2, 34.0, 63.0, 57.4
@@ -431,12 +437,14 @@ with TOP:
                 dL2, dT2 = round(routes["free"]["km"], 1), round(routes["free"]["minutes"], 1)
             if "toll" in routes:
                 dL1, dT1 = round(routes["toll"]["km"], 1), round(routes["toll"]["minutes"], 1)
+        dL2, dL1 = float(np.clip(dL2, 0.01, 1000.0)), float(np.clip(dL1, 0.01, 1000.0))
+        dT2, dT1 = float(np.clip(dT2, 0.05, 1200.0)), float(np.clip(dT1, 0.05, 1200.0))
         rk = f"{dL2}-{dT2}-{dL1}-{dT1}"
         cl = st.columns(4)
-        L2 = cl[0].number_input(f"Length via {BR} (km)", 0.1, 1000.0, float(dL2), 0.5, key=f"L2_{rk}")
-        T2 = cl[1].number_input(f"Uncongested time via {BR} (min)", 0.5, 1200.0, float(dT2), 0.5, key=f"T2_{rk}")
-        L1 = cl[2].number_input(f"Length via {ALT} (km)", 0.1, 1000.0, float(dL1), 0.5, key=f"L1_{rk}")
-        T1 = cl[3].number_input(f"Uncongested time via {ALT} (min)", 0.5, 1200.0, float(dT1), 0.5, key=f"T1_{rk}")
+        L2 = cl[0].number_input(f"Length via {BR} (km)", 0.01, 1000.0, float(dL2), 0.5, key=f"L2_{rk}")
+        T2 = cl[1].number_input(f"Uncongested time via {BR} (min)", 0.05, 1200.0, float(dT2), 0.5, key=f"T2_{rk}")
+        L1 = cl[2].number_input(f"Length via {ALT} (km)", 0.01, 1000.0, float(dL1), 0.5, key=f"L1_{rk}")
+        T1 = cl[3].number_input(f"Uncongested time via {ALT} (min)", 0.05, 1200.0, float(dT1), 0.5, key=f"T1_{rk}")
         with st.expander("Assumptions for unknown inputs"):
             bg_share = st.slider("Share of bridge traffic outside the competing market", 0.0, 0.9, 0.12, 0.01,
                                  help="Traffic on the bridges that does not choose between them (Pensacola Bay: 12%).")
